@@ -1,10 +1,12 @@
 mod clock;
+mod document;
 mod grid;
 mod gui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
 mod language;
 
+pub use document::{Document, Sheet, SheetId};
 pub use grid::{Cell, ProgramMode, ProgramStatus, Range, RunEvent, Selection, Selector, Workbook};
 pub use language::Object;
 use num_rational::BigRational;
