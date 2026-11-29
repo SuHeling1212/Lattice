@@ -46,6 +46,7 @@ export type Action =
   | { action: "set_colors"; colors: CellColors }
   | { action: "change_kind"; kind: InputKind }
   | { action: "set"; kind: InputKind; text: string }
+  | { action: "set_many"; edits: { cell: Point; kind: InputKind; text: string }[] }
   | { action: "create" | "update"; source: string };
 
 type Request = View & Action & { selected: Point };

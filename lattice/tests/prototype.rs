@@ -311,3 +311,24 @@ fn cell_methods_read_colors_saved_source_and_run_status() {
         ),
     );
 }
+
+#[test]
+fn gui_batch_rejects_invalid_edits_without_mutating_the_grid() {
+    let mut book = Workbook::default();
+    let payload = |second: &str| {
+        serde_json::json!({
+            "action": "set_many", "selected": [1, 1], "origin": [1, 1], "width": 2, "height": 1,
+            "edits": [
+                { "cell": [1, 1], "kind": "number", "text": "10" },
+                { "cell": [2, 1], "kind": "number", "text": second }
+            ]
+        }).to_string()
+    };
+    let response = book.dispatch_gui(payload("wrong").as_bytes());
+    assert!(!response["error"].is_null());
+    assert!(response["cells"].as_array().unwrap().is_empty());
+    let response = book.dispatch_gui(payload("20").as_bytes());
+    assert!(response["error"].is_null(), "{response}");
+    assert_eq!(response["cells"][0]["value"], "10");
+    assert_eq!(response["cells"][1]["value"], "20");
+}

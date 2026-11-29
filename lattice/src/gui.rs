@@ -28,6 +28,7 @@ pub(crate) enum Action {
     Inspect,
     PrintSheet { areas: Vec<[u32; 4]> },
     Set { kind: InputKind, text: String },
+    SetMany { edits: Vec<ValueEdit> },
     ChangeKind { kind: InputKind },
     SetColors { colors: CellColors },
     Create { source: String },
@@ -35,6 +36,13 @@ pub(crate) enum Action {
     Run,
     ClearProgram,
     SetMode { reactive: bool },
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ValueEdit {
+    cell: [u32; 2],
+    kind: InputKind,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +134,13 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
         Action::PrintSheet { .. } => unreachable!(),
         Action::Set { kind, text } => {
             input_value(kind, text).and_then(|value| book.set(selected, value))
+        }
+        Action::SetMany { edits } => {
+            let prepared = edits.into_iter().map(|edit| {
+                let [x, y] = edit.cell;
+                Ok((book.cell(x, y)?, input_value(edit.kind, edit.text)?))
+            }).collect::<Result<Vec<_>>>();
+            prepared.and_then(|writes| book.set_many(writes))
         }
         Action::SetColors { colors } => book.set_cell_colors(selected, colors),
         Action::ChangeKind { kind } => book.change_kind(selected, kind),
