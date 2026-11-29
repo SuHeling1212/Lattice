@@ -183,3 +183,40 @@ fn command_line_reopens_and_recalculates_in_separate_processes() {
     assert_eq!(command("get", &["1", "3", "1"]).trim(), "50");
     assert_eq!(command("get", &["2", "3", "1"]).trim(), "null");
 }
+
+#[test]
+fn sqlite_recovers_an_interrupted_transaction_on_open() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let mut document = Document::default();
+    let id = document.create_sheet("Committed").unwrap();
+    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    let cell = grid.cell(1, 1).unwrap();
+    grid.set(cell, 42.into()).unwrap();
+    persistence::save(&file, &document).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "interrupted_sqlite_writer_fixture"])
+        .env("LATTICE_TEST_INTERRUPTED_DB", &file)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    assert!(file.with_extension("lattice-journal").exists());
+    let reopened = persistence::load(&file).unwrap();
+    let grid = &reopened.sheet(id).unwrap().grid;
+    assert_eq!(grid.get(grid.cell(1, 1).unwrap()).unwrap(), 42.into());
+    assert!(!file.with_extension("lattice-journal").exists());
+}
+
+#[test]
+fn interrupted_sqlite_writer_fixture() {
+    let Some(file) = std::env::var_os("LATTICE_TEST_INTERRUPTED_DB") else {
+        return;
+    };
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch(
+        "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE sheets SET snapshot=zeroblob(1048576);",
+    )
+    .unwrap();
+    // Skip destructors and leave the database in the middle of a write.
+    std::process::exit(73);
+}

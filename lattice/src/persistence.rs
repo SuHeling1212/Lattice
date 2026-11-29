@@ -60,7 +60,7 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> PersistenceResult<()
 }
 
 pub fn load(path: impl AsRef<Path>) -> PersistenceResult<Document> {
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let transaction = db.transaction()?;
     ensure_format(&transaction, false)?;
     let mut document = Document::default();

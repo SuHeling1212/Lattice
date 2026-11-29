@@ -268,9 +268,7 @@ impl Workbook {
                 program.status = ProgramStatus::Failed;
                 program.error = Some(error.clone());
                 program.triggers.clone_from(&triggers);
-                if reactive {
-                    program.retry_reads = reads;
-                }
+                program.retry_reads = reads;
                 self.watch(cell);
                 self.events.push(RunEvent {
                     program: cell,

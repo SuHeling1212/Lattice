@@ -314,3 +314,18 @@ fn batch_writes_recalculate_once_and_mark_manual_dependents_pending() {
     assert_eq!(book.get(manual).unwrap(), 60.into());
     assert_eq!(book.run(manual).unwrap(), 102.into());
 }
+
+#[test]
+fn a_manual_failure_becomes_pending_when_the_failed_read_changes() {
+    let mut book = Workbook::default();
+    let input = book.cell(1, 1).unwrap();
+    let output = book.cell(2, 1).unwrap();
+    book.set(input, 0.into()).unwrap();
+    book.create_program(output, "return 12 / grid.cell(1,1).get()").unwrap();
+    assert_eq!(book.run(output).unwrap_err().kind, ErrorKind::DivisionByZero);
+    book.set(input, 3.into()).unwrap();
+    assert_eq!(book.program_status(output).unwrap(), ProgramStatus::Pending);
+    assert!(book.run_events().is_empty());
+    assert_eq!(book.get(output).unwrap(), Value::Null);
+    assert_eq!(book.run(output).unwrap(), 4.into());
+}
