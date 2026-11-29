@@ -292,3 +292,25 @@ fn reactive_programs_cannot_write_cell_properties() {
         ErrorKind::ReactiveWrite
     );
 }
+
+#[test]
+fn batch_writes_recalculate_once_and_mark_manual_dependents_pending() {
+    let mut book = Workbook::default();
+    let x = book.cell(1, 1).unwrap();
+    let y = book.cell(2, 1).unwrap();
+    let auto = book.cell(3, 1).unwrap();
+    let manual = book.cell(4, 1).unwrap();
+    book.set_many([(x, 10.into()), (y, 20.into())]).unwrap();
+    book.create_program(auto, "return grid.cell(1,1).get() + grid.cell(2,1).get()").unwrap();
+    book.set_program_mode(auto, ProgramMode::Reactive).unwrap();
+    book.create_program(manual, "return grid.cell(3,1).get() * 2").unwrap();
+    assert_eq!(book.run(manual).unwrap(), 60.into());
+    assert_eq!(book.set_many([(x, 0.into()), (auto, 0.into())]).unwrap_err().kind, ErrorKind::ProtectedProgram);
+    assert_eq!(book.get(x).unwrap(), 10.into());
+    book.set_many([(x, 30.into()), (y, 21.into())]).unwrap();
+    assert_eq!(book.run_events().len(), 1);
+    assert_eq!(book.run_events()[0].triggers, [x,y]);
+    assert_eq!(book.program_status(manual).unwrap(), ProgramStatus::Pending);
+    assert_eq!(book.get(manual).unwrap(), 60.into());
+    assert_eq!(book.run(manual).unwrap(), 102.into());
+}

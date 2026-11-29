@@ -75,7 +75,9 @@ impl Workbook {
     }
 
     pub fn set_program_mode(&mut self, cell: Cell, mode: ProgramMode) -> Result<()> {
-        let previous = self.program(cell)?.mode;
+        let program = self.program(cell)?;
+        program.check_inactive()?;
+        let previous = program.mode;
         self.events.clear();
         if previous == mode {
             return Ok(());
@@ -85,6 +87,8 @@ impl Workbook {
         program.change_mode(mode);
         if mode == ProgramMode::Reactive {
             self.run(cell)?;
+        } else {
+            self.watch(cell);
         }
         Ok(())
     }
@@ -278,7 +282,7 @@ impl Workbook {
         }
     }
 
-    fn cycle_from(&self, cell: Cell, reads: &BTreeSet<Cell>) -> Option<Vec<Cell>> {
+    pub(super) fn cycle_from(&self, cell: Cell, reads: &BTreeSet<Cell>) -> Option<Vec<Cell>> {
         let mut stack = reads
             .iter()
             .copied()
@@ -332,9 +336,6 @@ impl Workbook {
 
     fn unwatch(&mut self, cell: Cell) {
         let program = &self.programs[&cell];
-        if program.mode != ProgramMode::Reactive {
-            return;
-        }
         for dependency in program.reads.union(&program.retry_reads) {
             if let Some(watchers) = self.watchers.get_mut(dependency) {
                 watchers.remove(&cell);
@@ -345,20 +346,25 @@ impl Workbook {
         }
     }
 
-    fn watch(&mut self, cell: Cell) {
+    pub(super) fn watch(&mut self, cell: Cell) {
         let program = &self.programs[&cell];
-        if program.mode == ProgramMode::Reactive {
-            for dependency in program.reads.union(&program.retry_reads) {
+        for dependency in program.reads.union(&program.retry_reads) {
+            if *dependency != cell {
                 self.watchers.entry(*dependency).or_default().insert(cell);
             }
         }
     }
 
-    fn enqueue(&self, changed: Vec<Cell>, pending: &mut BTreeMap<Cell, BTreeSet<Cell>>) {
+    fn enqueue(&mut self, changed: Vec<Cell>, pending: &mut BTreeMap<Cell, BTreeSet<Cell>>) {
         for source in changed {
             if let Some(targets) = self.watchers.get(&source) {
                 for target in targets {
-                    pending.entry(*target).or_default().insert(source);
+                    let program = self.programs.get_mut(target).expect("indexed Program");
+                    if program.mode == ProgramMode::Reactive {
+                        pending.entry(*target).or_default().insert(source);
+                    } else if !matches!(program.status, ProgramStatus::Running | ProgramStatus::Waiting) {
+                        program.status = ProgramStatus::Pending;
+                    }
                 }
             }
         }
