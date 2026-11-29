@@ -553,12 +553,28 @@ impl Workbook {
     }
 
     pub fn set(&mut self, cell: Cell, value: Value) -> Result<()> {
+        self.set_many([(cell, value)])
+    }
+
+    /// Apply validated ordinary writes together, then recalculate once.
+    pub fn set_many(&mut self, edits: impl IntoIterator<Item = (Cell, Value)>) -> Result<()> {
         self.events.clear();
-        self.check_writable(cell)?;
-        if self.get_ref(cell) != &value {
-            self.insert(cell, value);
-            self.schedule(vec![cell]);
+        let mut staged = BTreeMap::new();
+        for (cell, value) in edits {
+            self.check_writable(cell)?;
+            staged.insert(cell, value);
+            if staged.len() > MAX_SELECTION {
+                return Err(Error::new(ErrorKind::ResourceLimit, "too many cell writes"));
+            }
         }
+        let mut changed = Vec::new();
+        for (cell, value) in staged {
+            if self.get_ref(cell) != &value {
+                self.insert(cell, value);
+                changed.push(cell);
+            }
+        }
+        self.schedule(changed);
         Ok(())
     }
 
