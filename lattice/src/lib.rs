@@ -5,6 +5,8 @@ mod gui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
 mod language;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod persistence;
 
 pub use document::{Document, Sheet, SheetId};
 pub use grid::{Cell, ProgramMode, ProgramStatus, Range, RunEvent, Selection, Selector, Workbook};
@@ -70,7 +72,7 @@ impl fmt::Display for Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ErrorKind {
     Syntax,
     UnknownName,
@@ -93,7 +95,7 @@ pub enum ErrorKind {
     InvalidJson,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Error {
     pub kind: ErrorKind,
     pub message: String,

@@ -16,5 +16,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
 tiny_http = "0.12"
 ureq = { version = "3", default-features = false, features = ["rustls"] }

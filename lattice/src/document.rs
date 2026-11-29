@@ -4,8 +4,14 @@ use std::collections::BTreeMap;
 pub type SheetId = u32;
 
 pub struct Sheet {
-    pub name: String,
+    name: String,
     pub grid: Workbook,
+}
+
+impl Sheet {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// A file-level workbook. Each sheet owns an independent calculation graph.
@@ -16,7 +22,10 @@ pub struct Document {
 
 impl Document {
     pub fn create_sheet(&mut self, name: impl Into<String>) -> Result<SheetId> {
-        let id = self.sheets.last_key_value().map_or(Some(1), |(id, _)| id.checked_add(1))
+        let id = self
+            .sheets
+            .last_key_value()
+            .map_or(Some(1), |(id, _)| id.checked_add(1))
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "sheet IDs exhausted"))?;
         self.insert_sheet(id, name.into(), Workbook::default())?;
         Ok(id)

@@ -1,4 +1,6 @@
 mod input;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod snapshot;
 mod workflow;
 use input::convert_kind;
 pub(crate) use input::{input_value, InputKind};
@@ -336,7 +338,8 @@ fn selection_limit() -> Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selector(pub(crate) Cell);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProgramStatus {
     Idle,
     Pending,
