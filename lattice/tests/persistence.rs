@@ -144,3 +144,42 @@ fn failed_write_rolls_back_and_unknown_database_is_preserved() {
         .contains("unsupported"));
     assert!(persistence::save(&file, &Document::default()).is_err());
 }
+
+#[test]
+fn command_line_reopens_and_recalculates_in_separate_processes() {
+    use std::process::Command;
+    let fixture = Fixture::new();
+    let workbook = fixture.file();
+    let source = fixture.0.join("sum.virel");
+    fs::write(
+        &source,
+        "return grid.cell(1,1).get() + grid.cell(2,1).get()",
+    )
+    .unwrap();
+    let command = |action: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_lattice"))
+            .args(["workbook", action, workbook.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    command("new", &[]);
+    assert_eq!(command("sheet", &["Inputs"]).trim(), "1");
+    assert_eq!(command("sheet", &["Notes"]).trim(), "2");
+    command("set", &["1", "1", "1", "10"]);
+    command("set", &["1", "2", "1", "20"]);
+    command(
+        "program",
+        &["1", "3", "1", "auto", source.to_str().unwrap()],
+    );
+    assert_eq!(command("get", &["1", "3", "1"]).trim(), "30");
+    command("set", &["1", "1", "1", "30"]);
+    assert_eq!(command("get", &["1", "3", "1"]).trim(), "50");
+    assert_eq!(command("get", &["2", "3", "1"]).trim(), "null");
+}

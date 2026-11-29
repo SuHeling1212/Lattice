@@ -1,3 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "cli/workbook.rs"]
+mod workbook_cli;
+
 use lattice::{parse_number, Value, Workbook};
 use std::{error::Error, fs, process::ExitCode};
 
@@ -19,6 +23,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     match args.as_slice() {
         #[cfg(not(target_arch = "wasm32"))]
+        [command, options @ ..] if command == "workbook" => workbook_cli::run(options),
+        #[cfg(not(target_arch = "wasm32"))]
         [command, options @ ..] if command == "serve" && options.len() <= 2 => serve(options),
         [command] if command == "demo" => demo(&mut workbook),
         [command, source, x, y, inputs @ ..] if command == "run" => {
@@ -36,10 +42,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => {
             println!("{USAGE}");
+            #[cfg(not(target_arch = "wasm32"))]
+            println!("\n{}", workbook_cli::USAGE);
             Ok(())
         }
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{USAGE}");
+            #[cfg(not(target_arch = "wasm32"))]
+            println!("\n{}", workbook_cli::USAGE);
             Ok(())
         }
         _ => Err(USAGE.into()),
