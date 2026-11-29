@@ -1,0 +1,12 @@
+[package]
+name = "lattice-desktop"
+version = "0.0.1-alpha"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lattice = { path = "../.." }
+serde_json = "1"
+tauri = { version = "2", features = [] }

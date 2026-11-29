@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="$if(english)$en$else$zh-CN$endif$">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$pagetitle$ · Lattice</title>
+<link rel="stylesheet" href="./reference.css">
+</head>
+<body>
+<header class="site-header">
+  <a class="brand" href="../">Lattice<span>$if(english)$Workbook$else$工作簿$endif$</span></a>
+  <nav aria-label="$if(english)$Documentation$else$文档导航$endif$">
+    <a href="./"$if(virel)$ aria-current="page"$endif$>Virel 中文参考</a>
+    <a href="./en.html"$if(english)$ aria-current="page"$endif$>English guide</a>
+    <a href="./http.html"$if(http)$ aria-current="page"$endif$>HTTP API</a>
+  </nav>
+</header>
+<div class="document">
+$if(toc)$
+<aside aria-label="$if(english)$On this page$else$本页目录$endif$">
+  <nav id="toc">
+  $table-of-contents$
+  </nav>
+</aside>
+$endif$
+<main id="main">
+$body$
+</main>
+</div>
+</body>
+</html>

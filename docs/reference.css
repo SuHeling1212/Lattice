@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light dark;
+  --background: #f7f8fa;
+  --surface: #fff;
+  --text: #202632;
+  --secondary: #525d6c;
+  --rule: #dce1eb;
+  --accent: #115ea3;
+  --code: #eef2f8;
+  font-family: "Segoe UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #14181e;
+    --surface: #1e242d;
+    --text: #f2f4f8;
+    --secondary: #b0bccc;
+    --rule: #3e4958;
+    --accent: #8ac0ff;
+    --code: #2b3644;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; line-height: 1.65 }
+a { color: var(--accent); text-underline-offset: .18em }
+.site-header {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem 1.4rem;
+  padding: .85rem clamp(1rem, 4vw, 3rem); background: var(--surface); border-bottom: 1px solid var(--rule);
+}
+.site-header a { text-decoration: none; font-weight: 600 }
+.brand { color: var(--text); font-size: 1.12rem }
+.brand span { margin-left: .75rem; font-size: .87rem; color: var(--secondary) }
+.site-header nav { display: flex; gap: 1rem }
+.site-header nav [aria-current] { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .4em }
+.document {
+  display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 57rem); gap: clamp(1.4rem, 4vw, 4rem);
+  max-width: 80rem; margin: auto; padding: clamp(1rem, 4vw, 3.25rem);
+}
+.document:not(:has(aside)) { grid-template-columns: minmax(0, 57rem); justify-content: center }
+aside nav { position: sticky; top: 1rem; font-size: .9rem }
+aside ul { padding-left: 1.1rem; margin-block: .45rem }
+aside li { margin-block: .32rem }
+aside a { text-decoration: none }
+main {
+  min-width: 0; background: var(--surface); border: 1px solid var(--rule);
+  padding: clamp(1rem, 4vw, 2.75rem); border-radius: .5rem;
+}
+h1, h2, h3 { line-height: 1.25; text-wrap: balance }
+h1 { font-size: clamp(1.6rem, 4vw, 2.5rem); margin: 0 0 1.2rem }
+h2 { margin: 2.1rem 0 .75rem; font-size: 1.4rem }
+h3 { margin: 1.6rem 0 .75rem; font-size: 1.1rem }
+code { font-family: ui-monospace, monospace; font-size: .92em; overflow-wrap: anywhere }
+pre, :not(pre) > code { background: var(--code); border-radius: .25rem }
+:not(pre) > code { padding: .1em .26em }
+pre { overflow: auto; padding: .84rem 1rem }
+table { border-collapse: collapse; width: 100%; font-size: .91rem }
+th, td { text-align: start; padding: .55rem; border: 1px solid var(--rule); overflow-wrap: anywhere }
+th { background: var(--code) }
+@media (max-width: 720px) {
+  .document { grid-template-columns: minmax(0, 1fr) }
+  aside nav { position: static }
+  main { overflow-x: auto }
+}

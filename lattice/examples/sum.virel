@@ -1,0 +1,2 @@
+// Select the left two columns and return their sum.
+return math.sum(grid.select({[1, 1], [2, 2]}).values())
