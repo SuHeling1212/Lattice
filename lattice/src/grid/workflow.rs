@@ -204,7 +204,7 @@ impl Workbook {
         self.evaluate_with_cancellation(cell, effects, None)
     }
 
-    fn evaluate_with_cancellation(
+    pub(crate) fn evaluate_with_cancellation(
         &self,
         cell: Cell,
         effects: Option<&dyn WorkflowEffects>,
@@ -530,6 +530,10 @@ impl Workbook {
         self.schedule.pending.len()
     }
 
+    pub fn schedule_paused(&self) -> bool {
+        self.schedule.paused
+    }
+
     pub fn pause_schedule(&mut self) {
         self.schedule.paused = true;
     }
@@ -573,6 +577,12 @@ impl Workbook {
             attempts,
             remaining: self.queued_programs(),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancel_active_run(&mut self, cell: Cell) {
+        self.events.clear();
+        self.record_cancelled(cell, Queued::default());
     }
 
     fn record_cancelled(&mut self, cell: Cell, task: Queued) {

@@ -3,14 +3,15 @@ mod server;
 pub use server::ApiServer;
 
 use crate::{
-    grid::WorkflowEffects, gui, Cell, Error, ErrorKind, ProgramMode, ProgramStatus, Result, Value,
-    Workbook,
+    grid::WorkflowEffects, gui, CancellationToken, Cell, Document, Error, ErrorKind, ProgramMode,
+    ProgramStatus, Result, Value, Workbook,
 };
 use serde_json::{json, Value as Json};
 use std::{
     cell::Cell as Counter,
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, Condvar, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
@@ -29,7 +30,10 @@ struct Shared {
 }
 
 struct State {
-    book: Workbook,
+    book: Document,
+    observers: Vec<mpsc::SyncSender<u64>>,
+    file_path: Option<PathBuf>,
+    saved_revision: Option<u64>,
     next: u64,
     active: BTreeMap<Cell, u64>,
     jobs: BTreeMap<u64, Job>,
@@ -42,6 +46,7 @@ struct Job {
     trigger: &'static str,
     wait: Option<Waiting>,
     done: Arc<Mutex<Option<Result<Value>>>>,
+    token: CancellationToken,
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +59,10 @@ impl Host {
     pub fn new(book: Workbook) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::new(State {
-                book,
+                book: Document::from_single(book, "Sheet 1".into()),
+                observers: Vec::new(),
+                file_path: None,
+                saved_revision: None,
                 next: 1,
                 active: BTreeMap::new(),
                 jobs: BTreeMap::new(),
@@ -89,6 +97,51 @@ return amount * workflow.wait(7, 9)
         self.0.state.lock().expect("workbook lock")
     }
 
+    /// A coalescing notification channel. Consumers fetch the latest viewport.
+    pub fn subscribe(&self) -> mpsc::Receiver<u64> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut state = self.lock();
+        let _ = sender.try_send(state.book.revision);
+        state.observers.push(sender);
+        receiver
+    }
+
+    pub fn open_file(&self, path: &Path) -> std::result::Result<u32, String> {
+        let mut state = self.lock();
+        if !state.active.is_empty() {
+            return Err("finish or cancel active Programs before opening a workbook".into());
+        }
+        let mut book = crate::persistence::load(path).map_err(|e| e.to_string())?;
+        if book.sheets().next().is_none() {
+            book.create_sheet("Sheet 1").map_err(|e| e.to_string())?;
+        }
+        let id = book.sheets().next().expect("workbook has a sheet").0;
+        book.revision = state.book.revision.saturating_add(1);
+        state.saved_revision = Some(book.revision);
+        state.book = book;
+        state.file_path = Some(path.to_path_buf());
+        state.jobs.clear();
+        state.completed.clear();
+        state.notify();
+        Ok(id)
+    }
+
+    pub fn save_file(&self, path: Option<&Path>) -> std::result::Result<bool, String> {
+        let mut state = self.lock();
+        if !state.active.is_empty() {
+            return Err("finish or cancel active Programs before saving".into());
+        }
+        let Some(path) = path.map(PathBuf::from).or_else(|| state.file_path.clone()) else {
+            return Ok(false);
+        };
+        let revision = state.book.revision;
+        crate::persistence::save(&path, &state.book).map_err(|e| e.to_string())?;
+        state.file_path = Some(path);
+        state.saved_revision = Some(revision);
+        state.notify();
+        Ok(true)
+    }
+
     pub fn dispatch_gui(&self, request: &[u8]) -> Json {
         let Ok(mut request) = serde_json::from_slice::<gui::Request>(request) else {
             return json!({"error": {"kind": "Bridge", "message": "invalid workbook request"}});
@@ -96,14 +149,37 @@ return amount * workflow.wait(7, 9)
         let mut state = self.lock();
         let mut launch = None;
         let mut error = None;
+        let sheet = request.sheet_id.unwrap_or(state.book.grid().scope);
         let cell = state
             .book
-            .cell(request.selected[0], request.selected[1])
+            .grid()
+            .cell_on(sheet, request.selected[0], request.selected[1])
             .ok();
+        let reset = matches!(
+            request.action,
+            gui::Action::NewWorkbook { .. } | gui::Action::ImportWorkbook { .. }
+        );
+        let removing = matches!(request.action, gui::Action::DeleteSheet);
+        if (reset && !state.active.is_empty())
+            || (removing && state.active.keys().any(|cell| cell.sheet() == sheet))
+        {
+            return json!({"error":gui::describe_error(&busy())});
+        }
+        let before = state.book.revision;
+        if matches!(request.action, gui::Action::CancelRun) {
+            if let Some(job) = cell
+                .and_then(|cell| state.active.get(&cell))
+                .and_then(|id| state.jobs.get(id))
+            {
+                job.token.cancel();
+                self.0.progress.notify_all();
+                request.action = gui::Action::Inspect;
+            }
+        }
         match (cell, &request.action) {
             (_, gui::Action::Initialize) => request.action = gui::Action::Inspect,
             (Some(cell), gui::Action::Run)
-                if state.book.program_mode(cell) == Ok(ProgramMode::Manual) =>
+                if state.book.grid().program_mode(cell) == Ok(ProgramMode::Manual) =>
             {
                 request.action = gui::Action::Inspect;
                 launch = Some(cell);
@@ -120,7 +196,16 @@ return amount * workflow.wait(7, 9)
             }
             _ => {}
         }
-        let mut response = gui::process(&mut state.book, request);
+        let mut response = gui::process_document(&mut state.book, request);
+        if reset && response["error"].is_null() {
+            state.saved_revision = None;
+            state.file_path = None;
+            state.jobs.clear();
+            state.completed.clear();
+        }
+        if before != state.book.revision {
+            state.notify();
+        }
         if response["error"].is_null() {
             if let Some(cell) = launch {
                 match self.start(&mut state, cell, Value::Null, "workbook") {
@@ -142,6 +227,9 @@ return amount * workflow.wait(7, 9)
             }
         }
         response["api_origin"] = json!(state.api_origin);
+        response["file_path"] = json!(state.file_path);
+        response["saved"] = json!(state.saved_revision == Some(state.book.revision));
+        response["revision"] = json!(state.book.revision);
         response["host_runs"] = json!(state
             .completed
             .iter()
@@ -178,7 +266,7 @@ return amount * workflow.wait(7, 9)
         input: Value,
         trigger: &'static str,
     ) -> Result<u64> {
-        if state.book.program_mode(cell)? != ProgramMode::Manual {
+        if state.book.grid().program_mode(cell)? != ProgramMode::Manual {
             return Err(Error::new(
                 ErrorKind::InvalidProgramState,
                 "workflow runs require a manual Program",
@@ -195,7 +283,9 @@ return amount * workflow.wait(7, 9)
         }
         let id = state.next;
         state.next += 1;
-        let snapshot = state.book.clone();
+        let snapshot = state.book.grid().clone();
+        let token = CancellationToken::default();
+        let run_token = token.clone();
         let host = self.clone();
         let done = Arc::new(Mutex::new(None));
         let job = Job {
@@ -203,6 +293,7 @@ return amount * workflow.wait(7, 9)
             trigger,
             wait: None,
             done: done.clone(),
+            token,
         };
         thread::Builder::new()
             .name(format!("lattice-run-{id}"))
@@ -214,11 +305,26 @@ return amount * workflow.wait(7, 9)
                     input,
                     deadline: Instant::now() + RUN_TIMEOUT,
                     calls: Counter::new(0),
+                    token: run_token.clone(),
                 };
-                let attempt = snapshot.evaluate_program(cell, Some(&effects));
+                let attempt =
+                    snapshot.evaluate_with_cancellation(cell, Some(&effects), Some(&run_token));
                 let mut state = host.lock();
-                let result = attempt
-                    .and_then(|attempt| state.book.commit_host_run(cell, &snapshot, attempt));
+                let result = if run_token.is_cancelled() {
+                    state.book.grid_mut().cancel_active_run(cell);
+                    Err(Error::new(
+                        ErrorKind::Cancelled,
+                        "Program execution cancelled",
+                    ))
+                } else {
+                    attempt.and_then(|attempt| {
+                        state
+                            .book
+                            .grid_mut()
+                            .commit_host_run(cell, &snapshot, attempt)
+                    })
+                };
+                state.changed();
                 *done.lock().expect("run result") = Some(result);
                 state.active.remove(&cell);
                 state.completed.push_back(id);
@@ -231,7 +337,11 @@ return amount * workflow.wait(7, 9)
             .map_err(|error| Error::new(ErrorKind::ResourceLimit, error.to_string()))?;
         state.active.insert(cell, id);
         state.jobs.insert(id, job);
-        state.book.mark_host_run(cell, ProgramStatus::Running);
+        state
+            .book
+            .grid_mut()
+            .mark_host_run(cell, ProgramStatus::Running);
+        state.changed();
         Ok(id)
     }
 
@@ -242,6 +352,9 @@ return amount * workflow.wait(7, 9)
         let done = job.done.lock().expect("run result");
         let (status, result, error) = match done.as_ref() {
             Some(Ok(value)) => ("succeeded", describe_value(value), Json::Null),
+            Some(Err(error)) if error.kind == ErrorKind::Cancelled => {
+                ("cancelled", Json::Null, Json::Null)
+            }
             Some(Err(error)) => ("failed", Json::Null, gui::describe_error(error)),
             None if job.wait.is_some() => ("waiting", Json::Null, Json::Null),
             None => ("running", Json::Null, Json::Null),
@@ -260,6 +373,21 @@ return amount * workflow.wait(7, 9)
 }
 
 impl State {
+    fn notify(&mut self) {
+        let revision = self.book.revision;
+        self.observers.retain(|observer| {
+            !matches!(
+                observer.try_send(revision),
+                Err(mpsc::TrySendError::Disconnected(_))
+            )
+        });
+    }
+
+    fn changed(&mut self) {
+        self.book.change_revision();
+        self.notify();
+    }
+
     fn set_waiting(&mut self, id: u64, waiting: Option<Waiting>) {
         let job = self.jobs.get_mut(&id).expect("active run");
         job.wait = waiting;
@@ -268,7 +396,8 @@ impl State {
         } else {
             ProgramStatus::Running
         };
-        self.book.mark_host_run(job.cell, status);
+        self.book.grid_mut().mark_host_run(job.cell, status);
+        self.changed();
     }
 }
 
@@ -278,6 +407,7 @@ struct Effects {
     input: Value,
     deadline: Instant,
     calls: Counter<u32>,
+    token: CancellationToken,
 }
 
 impl Effects {
@@ -293,6 +423,12 @@ impl Effects {
     }
 
     fn remaining(&self) -> Result<Duration> {
+        if self.token.is_cancelled() {
+            return Err(Error::new(
+                ErrorKind::Cancelled,
+                "Program execution cancelled",
+            ));
+        }
         self.deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(|| {

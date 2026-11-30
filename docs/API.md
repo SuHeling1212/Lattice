@@ -13,3 +13,9 @@ SQLite 操作位于原生 API，取独立文件路径。CLI 可分别创建/保�
 - `pause_schedule`、`resume_schedule` 改变后续波次的控制状态。`drain_schedule(token)` 连续推进多个有界波次。
 - `cancel_queued(cell)` 取消单个待运行任务；可在线程间传递的 `CancellationToken` 可协作中断正在执行的波次。
 - GUI 响应可显示 `queued_programs` 和执行事件的 `cancelled`。主动续跑、暂停、取消与推送通知待 F 阶段接入桌面协议。
+
+## 0.2 F：文档协议
+
+视口请求保留 `selected`、`origin`、宽高字段，新增 `sheet_id`。响应返回 `revision`、当前工作表 ID、表目录和本文档的可见区域。同一波次的结果在 `events` 成批返回；依赖坐标带 `sheet_ids`。工作表创建、重命名、删除、复制、移动复用 Document 方法。
+
+原生宿主提供有界通知通道，通知表示状态已变并要求读取最新视口，消费者接收不到每个中间修订也能重连。宿主生成、等待和结束 Program 时推进修订，运行取消单独报告。带窗口的前端丢弃已过期请求并重新取得最新状态。静态浏览器 Worker 与原生共享 Document 协议；可移植文件用 JSON 传送，桌面 SQLite 只在原生 Rust 读写。

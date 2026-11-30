@@ -1,12 +1,15 @@
-use crate::grid::{input_value, CellColors, InputKind};
-use crate::{Cell, Error, ErrorKind, ProgramMode, ProgramStatus, Result, Value, Workbook};
-use serde::Deserialize;
+use crate::grid::{input_value, snapshot::SheetSnapshot, CellColors, InputKind};
+use crate::{
+    CancellationToken, Cell, Document, Error, ErrorKind, ProgramMode, ProgramStatus, Result, Value,
+    Workbook,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 
 #[cfg(target_arch = "wasm32")]
-const REQUEST_LIMIT: usize = 512 * 1024;
+const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -18,7 +21,7 @@ thread_local! {
 struct Bridge {
     input: Vec<u8>,
     output: Vec<u8>,
-    book: Workbook,
+    book: Document,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +29,17 @@ struct Bridge {
 pub(crate) enum Action {
     Initialize,
     Inspect,
+    NewWorkbook { name: String },
+    CreateSheet { name: String },
+    RenameSheet { name: String },
+    DeleteSheet,
+    CopySheet { name: String },
+    MoveSheet { index: usize },
+    ExportWorkbook,
+    ImportWorkbook { contents: String },
+    ScheduleWave,
+    SetSchedulePaused { paused: bool },
+    CancelRun,
     PrintSheet { areas: Vec<[u32; 4]> },
     Set { kind: InputKind, text: String },
     SetMany { edits: Vec<ValueEdit> },
@@ -48,6 +62,8 @@ pub(crate) struct ValueEdit {
 #[derive(Deserialize)]
 pub(crate) struct Request {
     pub(crate) selected: [u32; 2],
+    #[serde(default)]
+    pub(crate) sheet_id: Option<u32>,
     origin: [u32; 2],
     width: u32,
     height: u32,
@@ -94,6 +110,173 @@ impl Workbook {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct PortableWorkbook {
+    format: u32,
+    high_water: u32,
+    sheets: Vec<(u32, String, SheetSnapshot)>,
+}
+
+fn export_workbook(document: &Document) -> Result<String> {
+    SheetSnapshot::ensure_saveable(document.grid())?;
+    let sheets = document
+        .sheets()
+        .map(|(id, sheet)| {
+            Ok((
+                id,
+                sheet.name().to_owned(),
+                SheetSnapshot::capture(document.grid(), id)?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let portable = PortableWorkbook {
+        format: 1,
+        high_water: document.high_water,
+        sheets,
+    };
+    serde_json::to_string(&portable).map_err(|e| Error::new(ErrorKind::InvalidJson, e.to_string()))
+}
+
+fn import_workbook(contents: &str) -> Result<Document> {
+    if contents.len() > 12 * 1024 * 1024 {
+        return Err(Error::new(
+            ErrorKind::ResourceLimit,
+            "workbook exceeds portable file limit",
+        ));
+    }
+    let file: PortableWorkbook = serde_json::from_str(contents)
+        .map_err(|e| Error::new(ErrorKind::InvalidJson, e.to_string()))?;
+    if file.format != 1 {
+        return Err(Error::new(
+            ErrorKind::TypeError,
+            "unsupported portable workbook version",
+        ));
+    }
+    let mut document = Document::default();
+    document.high_water = file.high_water;
+    for (id, name, sheet) in file.sheets {
+        document.insert_sheet(id, name)?;
+        sheet.restore_into(document.grid_mut(), id)?;
+    }
+    if document.sheets().next().is_none() {
+        document.create_sheet("Sheet 1")?;
+    }
+    SheetSnapshot::finish_restore(document.grid_mut())?;
+    Ok(document)
+}
+
+impl Document {
+    pub fn dispatch_gui(&mut self, input: &[u8]) -> Json {
+        match serde_json::from_slice(input) {
+            Ok(request) => process_document(self, request),
+            Err(error) => json!({ "error": { "kind": "Bridge", "message": error.to_string() } }),
+        }
+    }
+}
+
+pub(crate) fn process_document(document: &mut Document, mut request: Request) -> Json {
+    let old_scope = document.grid().scope;
+    let first = document.sheets().next().map(|(id, _)| id);
+    let mut sheet = request.sheet_id.or(first).unwrap_or(1);
+    let mut mutation = true;
+    let mut exported = None;
+    let result = match &request.action {
+        Action::Initialize if first.is_none() => demo().map(|grid| {
+            *document = Document::from_single(grid, "Sheet 1".into());
+            sheet = document.grid().scope;
+        }),
+        Action::Initialize | Action::Inspect | Action::PrintSheet { .. } => {
+            mutation = false;
+            Ok(())
+        }
+        Action::NewWorkbook { name } => {
+            let mut next = Document::default();
+            next.create_sheet(name).map(|id| {
+                next.revision = document.revision;
+                *document = next;
+                sheet = id;
+            })
+        }
+        Action::CreateSheet { name } => document.create_sheet(name).map(|id| sheet = id),
+        Action::RenameSheet { name } => document.rename_sheet(sheet, name),
+        Action::DeleteSheet => {
+            if document.sheets().count() <= 1 {
+                Err(Error::new(
+                    ErrorKind::TypeError,
+                    "keep at least one worksheet",
+                ))
+            } else {
+                document.delete_sheet(sheet).map(|()| {
+                    sheet = document.sheets().next().expect("remaining worksheet").0;
+                })
+            }
+        }
+        Action::CopySheet { name } => document.copy_sheet(sheet, name).map(|id| sheet = id),
+        Action::MoveSheet { index } => document.move_sheet(sheet, *index),
+        Action::ExportWorkbook => {
+            mutation = false;
+            export_workbook(document).map(|text| exported = Some(text))
+        }
+        Action::ImportWorkbook { contents } => import_workbook(contents).map(|mut next| {
+            next.revision = document.revision;
+            *document = next;
+            sheet = document.grid().scope;
+        }),
+        _ => {
+            if document.sheet(sheet).is_none() {
+                return json!({"error":describe_error(&Error::new(ErrorKind::InvalidCoordinate,"worksheet does not exist"))});
+            }
+            let grid = document.grid_mut();
+            grid.scope = sheet;
+            let response = process(grid, request);
+            grid.scope = old_scope;
+            document.change_revision();
+            return attach_document(response, document, sheet, None);
+        }
+    };
+    if let Err(error) = result {
+        return json!({"error":describe_error(&error)});
+    }
+    let printing = matches!(request.action, Action::PrintSheet { .. });
+    if !printing {
+        request.action = Action::Inspect;
+    }
+    if document.sheet(sheet).is_none() {
+        return json!({"error":describe_error(&Error::new(ErrorKind::InvalidCoordinate,"worksheet does not exist"))});
+    }
+    let grid = document.grid_mut();
+    let scope = grid.scope;
+    grid.scope = sheet;
+    let response = process(grid, request);
+    grid.scope = scope;
+    if mutation {
+        document.change_revision();
+    }
+    if printing {
+        response
+    } else {
+        attach_document(response, document, sheet, exported)
+    }
+}
+
+pub(crate) fn attach_document(
+    mut response: Json,
+    document: &Document,
+    sheet: u32,
+    exported: Option<String>,
+) -> Json {
+    response["sheet_id"] = json!(sheet);
+    response["revision"] = json!(document.revision);
+    response["sheets"] = json!(document
+        .sheets()
+        .map(|(id, sheet)| json!({ "id":id, "name":sheet.name() }))
+        .collect::<Vec<_>>());
+    if let Some(contents) = exported {
+        response["contents"] = json!(contents);
+    }
+    response
+}
+
 pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     if let Action::PrintSheet { areas } = &request.action {
         return match print_sheet(book, areas) {
@@ -131,6 +314,30 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     }
     let error = match request.action {
         Action::Initialize | Action::Inspect => Ok(()),
+        Action::ScheduleWave => {
+            book.run_schedule_wave(256, &CancellationToken::default());
+            Ok(())
+        }
+        Action::SetSchedulePaused { paused } => {
+            if paused {
+                book.pause_schedule();
+            } else {
+                book.resume_schedule();
+            }
+            Ok(())
+        }
+        Action::CancelRun => book.cancel_queued(selected).map(|_| ()),
+        Action::NewWorkbook { .. }
+        | Action::CreateSheet { .. }
+        | Action::RenameSheet { .. }
+        | Action::DeleteSheet
+        | Action::CopySheet { .. }
+        | Action::MoveSheet { .. }
+        | Action::ImportWorkbook { .. }
+        | Action::ExportWorkbook => Err(Error::new(
+            ErrorKind::UnknownMethod,
+            "document command needs a workbook session",
+        )),
         Action::PrintSheet { .. } => unreachable!(),
         Action::Set { kind, text } => {
             input_value(kind, text).and_then(|value| book.set(selected, value))
@@ -205,6 +412,7 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     json!({
         "events": events,
         "queued_programs": book.queued_programs(),
+        "schedule_paused": book.schedule_paused(),
         "cells": cells,
         "selected": describe_selected(book, selected),
         "error": error.as_ref().map(describe_error)
@@ -231,7 +439,10 @@ fn print_sheet(book: &Workbook, areas: &[[u32; 4]]) -> Result<Json> {
         ];
     };
     if entire_sheet {
-        for (cell, _) in book.occupied_cells() {
+        for (cell, _) in book
+            .occupied_cells()
+            .filter(|(c, _)| c.sheet() == book.scope)
+        {
             include([cell.x(), cell.y(), cell.x(), cell.y()]);
         }
     } else {
@@ -249,7 +460,10 @@ fn print_sheet(book: &Workbook, areas: &[[u32; 4]]) -> Result<Json> {
     }
     let mut cells = Vec::new();
     let mut text_bytes = 0;
-    for (cell, value) in book.occupied_cells() {
+    for (cell, value) in book
+        .occupied_cells()
+        .filter(|(c, _)| c.sheet() == book.scope)
+    {
         let x = cell.x();
         let y = cell.y();
         if !entire_sheet
@@ -312,9 +526,10 @@ fn coordinate(cell: Cell) -> [u32; 2] {
 
 fn coordinates(cells: impl Iterator<Item = Cell>) -> Json {
     const DISPLAY_LIMIT: usize = 24;
-    let mut cells = cells.map(coordinate);
+    let mut cells = cells;
     let visible = cells.by_ref().take(DISPLAY_LIMIT).collect::<Vec<_>>();
-    json!({ "cells": visible, "remaining": cells.count() })
+    json!({ "cells": visible.iter().copied().map(coordinate).collect::<Vec<_>>(),
+        "sheet_ids": visible.iter().map(|c| c.sheet()).collect::<Vec<_>>(), "remaining": cells.count() })
 }
 
 pub(crate) fn describe_error(error: &Error) -> Json {

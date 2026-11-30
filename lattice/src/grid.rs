@@ -1,5 +1,4 @@
 mod input;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod snapshot;
 mod workflow;
 use input::convert_kind;

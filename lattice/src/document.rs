@@ -20,6 +20,7 @@ pub struct Document {
     sheets: BTreeMap<SheetId, Sheet>,
     order: Vec<SheetId>,
     pub(crate) high_water: SheetId,
+    pub(crate) revision: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saved: std::cell::RefCell<Option<crate::persistence::SavePoint>>,
 }
@@ -34,6 +35,7 @@ impl Default for Document {
             sheets: BTreeMap::new(),
             order: Vec::new(),
             high_water: 0,
+            revision: 0,
             #[cfg(not(target_arch = "wasm32"))]
             saved: Default::default(),
         }
@@ -41,6 +43,23 @@ impl Default for Document {
 }
 
 impl Document {
+    pub(crate) fn from_single(mut grid: Workbook, name: String) -> Self {
+        grid.dirty = Some(Default::default());
+        let id = grid.scope;
+        Self {
+            grid,
+            sheets: BTreeMap::from([(id, Sheet { name })]),
+            order: vec![id],
+            high_water: id,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn change_revision(&mut self) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.revision
+    }
+
     pub fn create_sheet(&mut self, name: impl Into<String>) -> Result<SheetId> {
         let id = self
             .high_water

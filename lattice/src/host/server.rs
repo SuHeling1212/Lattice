@@ -167,15 +167,15 @@ fn handle(mut request: Request, config: &Config) {
         }
         (&Method::Get, ["api", "v1", "cells", x, y]) => {
             let state = config.host.lock();
-            match cell(&state.book, x, y) {
+            match cell(state.book.grid(), x, y) {
                 Some(cell) => (
                     200,
                     json!({
                         "cell": [cell.x(), cell.y()],
-                        "status": state.book.program_status(cell).ok().map(ProgramStatus::as_str),
-                        "has_result": state.book.program_has_result(cell),
-                        "value": describe_value(&state.book.get(cell).expect("validated cell")),
-                        "error": state.book.program_error(cell).ok().flatten().map(gui::describe_error),
+                        "status": state.book.grid().program_status(cell).ok().map(ProgramStatus::as_str),
+                        "has_result": state.book.grid().program_has_result(cell),
+                        "value": describe_value(&state.book.grid().get(cell).expect("validated cell")),
+                        "error": state.book.grid().program_error(cell).ok().flatten().map(gui::describe_error),
                     }),
                 ),
                 None => (
@@ -205,13 +205,13 @@ fn launch(config: &Config, x: &str, y: &str, bytes: &[u8]) -> (u16, Json) {
         }
     };
     let mut state = config.host.lock();
-    let Some(cell) = cell(&state.book, x, y) else {
+    let Some(cell) = cell(state.book.grid(), x, y) else {
         return (
             400,
             message("InvalidCoordinate", "expected positive x and y"),
         );
     };
-    if state.book.program_status(cell).is_err() {
+    if state.book.grid().program_status(cell).is_err() {
         return (404, message("NotFound", "cell has no Program"));
     }
     match config.host.start(&mut state, cell, input, "api") {
