@@ -72,3 +72,35 @@ fn native_subscriber_receives_changes_and_can_fetch_latest_revision() {
     assert_eq!(updated["selected"]["value"], "one");
     assert_eq!(updated["revision"], stream.try_recv().unwrap());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn desktop_host_opens_saves_and_saves_as_with_distinct_paths() {
+    use lattice::{host::Host, Workbook};
+    let dir = std::env::temp_dir().join(format!("lattice-host-file-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let first = dir.join("first.lattice");
+    let second = dir.join("second.lattice");
+    let host = Host::new(Workbook::default());
+    let send = |action: Value| {
+        let mut request =
+            json!({"sheet_id":1,"selected":[1,1],"origin":[1,1],"width":1,"height":1});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(action.as_object().unwrap().clone());
+        host.dispatch_gui(&serde_json::to_vec(&request).unwrap())
+    };
+    assert!(!host.save_file(None).unwrap());
+    assert!(send(json!({"action":"set","kind":"number","text":"17"}))["error"].is_null());
+    assert!(host.save_file(Some(&first)).unwrap());
+    assert!(send(json!({"action":"set","kind":"number","text":"21"}))["error"].is_null());
+    assert!(host.save_file(Some(&second)).unwrap());
+    assert_eq!(host.open_file(&first).unwrap(), 1);
+    let original = send(json!({"action":"inspect"}));
+    assert_eq!(original["selected"]["value"], "17");
+    assert_eq!(original["saved"], true);
+    assert_eq!(host.open_file(&second).unwrap(), 1);
+    assert_eq!(send(json!({"action":"inspect"}))["selected"]["value"], "21");
+    std::fs::remove_dir_all(dir).unwrap();
+}

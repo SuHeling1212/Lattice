@@ -1,5 +1,6 @@
 import { translate } from "./locale";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type Point = [number, number];
 export type View = { origin: Point; width: number; height: number; offset?: Point };
@@ -8,7 +9,7 @@ export type InputKind = "empty" | "number" | "text" | "bool";
 export type ProgramStatus = "idle" | "pending" | "queued" | "running" | "waiting" | "failed" | "cancelled";
 export type CellColors = { background: string | null; foreground: string | null; font_size?: number | null };
 export type Cell = { x: number; y: number; kind: Kind; value: string; marked: boolean; colors?: CellColors | null; status: ProgramStatus | null };
-export type Coordinates = { cells: Point[]; remaining: number };
+export type Coordinates = { cells: Point[]; sheet_ids?: number[]; remaining: number };
 export type Selected = {
   colors?: CellColors | null;
   kind: Kind;
@@ -30,8 +31,16 @@ export type Selected = {
 export type CoreError = { kind: string; message: string; location?: Point | null };
 export type RunEvent = { program: Point; triggers: Coordinates; changed: boolean; cancelled?: boolean; error: CoreError | null };
 export type Trigger = "workbook" | "api" | "program";
-export type HostRun = { id: number; program: Point; trigger: Trigger; error: CoreError | null };
+export type HostRun = { id: number; sheet_id?: number; cancelled?: boolean; program: Point; trigger: Trigger; error: CoreError | null };
+export type SheetInfo = { id: number; name: string };
 export type Snapshot = {
+  revision?: number;
+  sheet_id?: number;
+  sheets?: SheetInfo[];
+  schedule_paused?: boolean;
+  contents?: string;
+  saved?: boolean;
+  file_path?: string | null;
   events?: RunEvent[];
   queued_programs?: number;
   host_runs?: HostRun[];
@@ -42,7 +51,11 @@ export type Snapshot = {
   error: CoreError | null;
 };
 export type Action =
-  | { action: "initialize" | "inspect" | "run" | "clear_program" }
+  | { action: "initialize" | "inspect" | "run" | "clear_program" | "delete_sheet" | "export_workbook" | "schedule_wave" | "cancel_run" }
+  | { action: "create_sheet" | "rename_sheet" | "copy_sheet" | "new_workbook"; name: string }
+  | { action: "move_sheet"; index: number }
+  | { action: "set_schedule_paused"; paused: boolean }
+  | { action: "import_workbook"; contents: string }
   | { action: "set_mode"; reactive: boolean }
   | { action: "set_colors"; colors: CellColors }
   | { action: "change_kind"; kind: InputKind }
@@ -86,19 +99,20 @@ function ensureWorker() {
   return worker;
 }
 
-const desktop = "__TAURI_INTERNALS__" in window;
+export const desktop = "__TAURI_INTERNALS__" in window;
 const served = document.getElementById("root")?.dataset.latticeHost === "true";
 export const nativeWorkflow = desktop || served;
 
 export function dispatch(request: Request, sheetId?: number): Promise<Snapshot>;
 export function dispatch(request: PrintRequest, sheetId?: number): Promise<PrintResponse>;
-export function dispatch(request: Request | PrintRequest, sheetId = 0): Promise<WorkbookResponse> {
-  if (desktop) return invoke("dispatch_gui", { request });
+export function dispatch(request: Request | PrintRequest, sheetId = 1): Promise<WorkbookResponse> {
+  const scoped = { ...request, sheet_id: sheetId };
+  if (desktop) return invoke("dispatch_gui", { request: scoped });
   if (served) {
     return fetch("/_lattice/workbook", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Lattice-Workbook": "1" },
-      body: JSON.stringify(request),
+      body: JSON.stringify(scoped),
     }).then(async response => {
       if (!response.ok) throw new Error(translate[document.documentElement.lang === "en" ? "en" : "zh-CN"](`工作簿连接失败 (${response.status})`, `Could not connect to workbook (${response.status})`));
       return response.json() as Promise<WorkbookResponse>;
@@ -109,7 +123,7 @@ export function dispatch(request: Request | PrintRequest, sheetId = 0): Promise<
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     try {
-      host.postMessage({ id, request, wasm, sheetId });
+      host.postMessage({ id, request: scoped, wasm });
       wasm = undefined;
     } catch (error) {
       pending.delete(id);
@@ -118,6 +132,10 @@ export function dispatch(request: Request | PrintRequest, sheetId = 0): Promise<
   });
 }
 
-export function deleteLocalSheet(sheetId: number) {
-  worker?.postMessage({ deleteSheet: sheetId });
+export function observeRuntime(onChange: () => void) {
+  return listen<number>("lattice:changed", onChange);
+}
+
+export function nativeFile(operation: "open" | "save" | "save_as") {
+  return invoke<{ cancelled?: boolean; sheet_id?: number; saved?: boolean }>("workbook_file", { operation });
 }

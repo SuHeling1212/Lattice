@@ -240,8 +240,9 @@ return amount * workflow.wait(7, 9)
                 let result = job.done.lock().expect("run result");
                 let outcome = result.as_ref()?;
                 Some(json!({
-                    "id": id, "program": coordinate(job.cell), "trigger": job.trigger,
-                    "error": outcome.as_ref().err().map(gui::describe_error),
+                    "id": id, "program": coordinate(job.cell), "sheet_id": job.cell.sheet(), "trigger": job.trigger,
+                    "cancelled": outcome.as_ref().is_err_and(|error| error.kind == ErrorKind::Cancelled),
+                    "error": outcome.as_ref().err().filter(|error|error.kind != ErrorKind::Cancelled).map(gui::describe_error),
                 }))
             })
             .collect::<Vec<_>>());

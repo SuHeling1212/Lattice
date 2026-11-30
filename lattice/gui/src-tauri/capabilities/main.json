@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Allow the workbook window to receive runtime notifications.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

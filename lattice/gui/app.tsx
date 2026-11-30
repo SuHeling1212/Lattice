@@ -9,7 +9,7 @@ import {
   DocumentBulletList20Regular, Edit16Regular, PanelRight20Regular, Play16Filled, QuestionCircle16Regular,
   Search20Regular, Table20Regular,
 } from "@fluentui/react-icons";
-import { deleteLocalSheet, dispatch, nativeWorkflow, type Action, type Coordinates, type CoreError, type InputKind, type Point, type Snapshot, type View } from "./engine";
+import { desktop, dispatch, nativeFile, nativeWorkflow, observeRuntime, type Action, type Coordinates, type CoreError, type InputKind, type Point, type Snapshot, type View } from "./engine";
 import { errorLabel, initialLocale, LocaleContext, translate, type Locale } from "./locale";
 import { CellColorMenu } from "./cell-color-menu";
 import { PdfExport } from "./pdf-export";
@@ -67,11 +67,16 @@ function App() {
   ] as const;
   const RUN_TRIGGER = { workbook: tr("工作簿", "Workbook"), api: tr("外部接口", "External API"), program: tr("程序等待", "Program wait") };
   const RANGE_FUNCTIONS = { sum: tr("求和", "Sum"), average: tr("平均值", "Average") };
-  const sheetName = (id: number) => tr(`工作表 ${id + 1}`, `Sheet ${id + 1}`);
+  const defaultSheetName = (id: number) => tr(`工作表 ${id}`, `Sheet ${id}`);
+  const [sheetNames, setSheetNames] = useState<Record<number,string>>({});
+  const sheetName = (id: number) => sheetNames[id] || defaultSheetName(id);
 
   function displayCoordinates(list: Coordinates | null, fallback: string) {
     if (!list?.cells.length) return fallback;
-    const visible = list.cells.map(coordinateText).join(tr("、", ", "));
+    const visible = list.cells.map((point, index) => {
+      const from = list.sheet_ids?.[index];
+      return from && from !== sheetId ? `${sheetName(from)} #${from} ${coordinateText(point)}` : coordinateText(point);
+    }).join(tr("、", ", "));
     return list.remaining ? tr(`${visible} 等 ${list.cells.length + list.remaining} 格`, `${visible} (${list.cells.length + list.remaining} cells total)`) : visible;
   }
 
@@ -79,10 +84,12 @@ function App() {
     const location = error.location ? tr(`第 ${error.location[0]} 行，第 ${error.location[1]} 列 · `, `Line ${error.location[0]}, column ${error.location[1]} · `) : "";
     return location + errorLabel(error.kind, error.message, tr);
   }
-  const [sheets, setSheets] = useState([0]);
-  const [sheetId, setSheetId] = useState(0);
+  const [sheets, setSheets] = useState([1]);
+  const [sheetId, setSheetId] = useState(1);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const nextSheetId = useRef(1);
+  const [rename, setRename] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const browserSavedRevision = useRef<number | undefined>(undefined);
   const [inspectorWidth, setInspectorWidth] = useState(320);
   const [logHeight, setLogHeight] = useState(180);
   const [windowSize, setWindowSize] = useState(() => [window.innerWidth, window.innerHeight]);
@@ -178,6 +185,9 @@ function App() {
     dispatch({ action: "initialize", selected: INITIAL_CELL, ...INITIAL_VIEW }).then(data => {
       if (data.error || !data.selected) throw new Error(data.error ? errorText(data.error) : tr("初始化响应不完整", "Incomplete initialization response"));
       setSnapshot({ point: INITIAL_CELL, data });
+      readSheetMetadata(data);
+      browserSavedRevision.current = data.revision;
+      if (data.sheet_id !== undefined) setSheetId(data.sheet_id);
       setReady(true);
     }).catch(error => setFeedback({ text: String(error), error: true }));
   }, []);
@@ -186,20 +196,26 @@ function App() {
     if (!ready || busy) return;
     const requestRevision = ++revision.current;
     let polling = false;
+    let requested = false;
+    let disposed = false;
+    let timer: number | undefined;
+    let unlisten: (() => void) | undefined;
     async function inspect() {
-      if (polling) return;
+      if (disposed) return;
+      if (polling) { requested = true; return; }
       polling = true;
       try {
         const data = await dispatch({ action: "inspect", selected, origin, width, height }, sheetId);
         if (requestRevision !== revision.current) return;
         if (data.selected) setSnapshot({ point: selected, data });
+        readSheetMetadata(data);
         if (data.error) setFeedback({ text: errorText(data.error), error: true });
         const history = data.host_runs ?? [];
-        const runs = history.filter(run => !seenRuns.current.has(run.id));
+        const runs = history.filter(run => !seenRuns.current.has(run.id) && (!run.sheet_id || run.sheet_id === sheetId));
         seenRuns.current = new Set(history.map(run => run.id));
         if (runs.length) {
           const entries = runs.map(run => ({
-            text: `#${run.id} · ${RUN_TRIGGER[run.trigger]} · ${coordinateText(run.program)} · ${run.error ? errorText(run.error) : tr("已完成", "Completed")}`,
+            text: `#${run.id} · ${RUN_TRIGGER[run.trigger]} · ${coordinateText(run.program)} · ${run.cancelled ? tr("已取消", "Cancelled") : run.error ? errorText(run.error) : tr("已完成", "Completed")}`,
             error: !!run.error,
           }));
           appendLogs(entries);
@@ -213,11 +229,17 @@ function App() {
         if (requestRevision === revision.current) setFeedback({ text: String(error), error: true });
       } finally {
         polling = false;
+        if (requested && !disposed) { requested = false; void inspect(); }
       }
     }
     void inspect();
-    const timer = nativeWorkflow ? window.setInterval(inspect, 500) : undefined;
-    return () => { revision.current++; window.clearInterval(timer); };
+    if (desktop) {
+      void observeRuntime(() => void inspect()).then(stop => {
+        if (disposed) stop();
+        else { unlisten = stop; void inspect(); }
+      }).catch(() => { if (!disposed) timer = window.setInterval(inspect, 500); });
+    } else if (nativeWorkflow) timer = window.setInterval(inspect, 500);
+    return () => { disposed = true; revision.current++; window.clearInterval(timer); unlisten?.(); };
   }, [ready, busy, selected, origin, width, height, sheetId, key, locale]);
 
   useEffect(() => {
@@ -261,11 +283,19 @@ function App() {
         if (action.action === "run") report(tr(`正在运行程序 ${coordinateText(target)}…`, `Running program ${coordinateText(target)}…`));
         const data = await dispatch({ ...action, ...showPoint(view, target), selected: target }, sheetId);
         if (data.selected) setSnapshot({ point: target, data });
+        readSheetMetadata(data);
+        if (data.sheet_id !== undefined && (data.sheet_id !== sheetId || action.action === "new_workbook" || action.action === "import_workbook")) {
+          if (action.action === "new_workbook" || action.action === "import_workbook") {
+            resetDocumentView();
+            browserSavedRevision.current = data.revision;
+          }
+          selectSheet(data.sheet_id);
+        }
         const events = (data.events ?? []).map(event => {
           const from = displayCoordinates(event.triggers, "");
           const prefix = from ? `${from} → ${coordinateText(event.program)}` : tr(`程序 ${coordinateText(event.program)}`, `Program ${coordinateText(event.program)}`);
           return {
-            text: `${prefix} · ${event.error ? errorText(event.error) : event.changed ? tr("结果更新", "Result updated") : tr("结果未变", "Result unchanged")}`,
+            text: `${prefix} · ${event.cancelled ? tr("已取消", "Cancelled") : event.error ? errorText(event.error) : event.changed ? tr("结果更新", "Result updated") : tr("结果未变", "Result unchanged")}`,
             error: !!event.error,
           };
         });
@@ -294,12 +324,14 @@ function App() {
           const reran = tr(` · 自动运行 ${events.length} 次`, ` · Auto-runs: ${events.length}`);
           report(events.length ? updated + reran : updated);
         }
+        else if (action.action === "set_many") report(tr(`已更新 ${action.edits.length} 格`, `Updated ${action.edits.length} cells`));
         else if (action.action === "clear_program") report(tr(`已移除 ${coordinateText(target)} 的程序，可输入数值或文本`, `Program removed from ${coordinateText(target)}. You can now enter a number or text.`));
         else if (action.action === "change_kind") report(tr(`已将 ${coordinateText(target)} 改为${TYPE_LABEL[data.selected.kind]}`, `Changed ${coordinateText(target)} to ${TYPE_LABEL[data.selected.kind]}`));
         else if (action.action === "set_colors") report(tr(`已更新 ${coordinateText(target)} 的颜色`, `Updated colors for ${coordinateText(target)}`));
         else if (action.action === "set_mode") report(action.reactive ? tr("已切换到自动运行", "Switched to auto run") : tr("已切换到手动运行", "Switched to manual run"));
         else if (action.action === "create") report(tr(`已创建程序 ${coordinateText(target)}`, `Created program ${coordinateText(target)}`));
         else if (action.action === "update") report(tr("已保存源码", "Source saved"));
+        else if (action.action === "cancel_run") report(tr("已请求停止", "Stop requested"));
       }
       return true;
     } catch (error) {
@@ -311,35 +343,109 @@ function App() {
     }
   }
 
-  function switchSheet(id: number) {
-    if (id === sheetId || mutating.current) return;
+  function readSheetMetadata(data: Snapshot) {
+    if (!data.sheets) return;
+    setSheets(data.sheets.map(sheet => sheet.id));
+    setSheetNames(Object.fromEntries(data.sheets
+      .filter(sheet => sheet.name !== `Sheet ${sheet.id}`)
+      .map(sheet => [sheet.id, sheet.name])));
+  }
+
+  function resetDocumentView() {
+    setColumnWidths({});
+    setRowHeights({});
+    setSheetLogs({});
+    setDrafts({});
+    setSourceErrors({});
+    seenRuns.current.clear();
+  }
+
+  function selectSheet(id: number) {
     revision.current++;
     pendingEdit.current = null;
     setSheetId(id);
-    setSelected(id === 0 ? INITIAL_CELL : [1, 1]);
+    setSelected([1, 1]);
     setView(old => ({ ...old, origin: [1, 1], offset: [0, 0] }));
     setSnapshot(undefined);
     setAreas([]);
     setPicking(null);
     setEdit(null);
+    setProgramEditor(false);
+  }
+
+  function switchSheet(id: number) {
+    if (id === sheetId || mutating.current) return;
+    selectSheet(id);
     report(sheetName(id));
   }
 
   function addSheet() {
-    const id = nextSheetId.current++;
-    setSheets(previous => [...previous, id]);
-    switchSheet(id);
+    void perform([{ action: "create_sheet", name: defaultSheetName(Math.max(...sheets, 0) + 1) }]);
   }
 
   function removeSheet() {
-    const index = sheets.indexOf(sheetId);
-    const remaining = sheets.filter(id => id !== sheetId);
-    if (!remaining.length || mutating.current) return;
-    deleteLocalSheet(sheetId);
-    setSheets(remaining);
+    if (sheets.length < 2) return;
     setConfirmDelete(false);
-    switchSheet(remaining[Math.min(index, remaining.length - 1)]);
+    void perform([{ action: "delete_sheet" }]);
   }
+
+  function confirmReplace() {
+    const saved = desktop ? snapshot?.data.saved === true :
+      snapshot?.data.revision !== undefined && snapshot.data.revision === browserSavedRevision.current;
+    return saved || window.confirm(tr(
+      "新建或打开工作簿会替换当前内容。确认继续？",
+      "This will replace the current workbook. Continue?",
+    ));
+  }
+
+  function newWorkbook() {
+    if (confirmReplace()) void perform([{ action: "new_workbook", name: defaultSheetName(1) }]);
+  }
+
+  async function workbookFile(operation: "open" | "save" | "save_as") {
+    if (!ready || mutating.current) return;
+    if (operation === "open" && !confirmReplace()) return;
+    if (!desktop && operation === "open") {
+      fileInput.current?.click();
+      return;
+    }
+    mutating.current = true;
+    setBusy(true);
+    try {
+      if (desktop) {
+        const result = await nativeFile(operation);
+        if (result.cancelled) return;
+        if (result.sheet_id !== undefined) {
+          resetDocumentView();
+          selectSheet(result.sheet_id);
+          const data = await dispatch({ action: "inspect", selected: [1,1], ...INITIAL_VIEW }, result.sheet_id);
+          readSheetMetadata(data);
+        }
+      } else {
+        const data = await dispatch({ action: "export_workbook", selected, ...view }, sheetId);
+        if (data.error || data.contents === undefined) throw new Error(data.error ? errorText(data.error) : "Missing workbook data");
+        const url = URL.createObjectURL(new Blob([data.contents], { type: "application/json" }));
+        const download = document.createElement("a");
+        download.href = url;
+        download.download = "Workbook.lattice.json";
+        download.click();
+        browserSavedRevision.current = data.revision;
+        window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      }
+      report(operation === "open" ? tr("已打开工作簿", "Workbook opened") : tr("已保存工作簿", "Workbook saved"));
+    } catch (error) {
+      report(String(error), true, true);
+    } finally {
+      mutating.current = false;
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!ready || busy || !snapshot?.data.queued_programs || snapshot.data.schedule_paused) return;
+    const timer = window.setTimeout(() => void perform([{ action: "schedule_wave" }]), 15);
+    return () => window.clearTimeout(timer);
+  }, [ready, busy, snapshot, sheetId]);
 
   function openProgramEditor() {
     setProgramEditor(true);
@@ -426,6 +532,23 @@ function App() {
   function saveValue(text: string, kind: string, point = selected) {
     const resolved = smartInput(text, kind);
     void perform([{ action: "set", kind: resolved, text }], point);
+  }
+
+  function pasteCells(text: string) {
+    if (!enabled || picking) return;
+    const rows = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+    const edits: { cell: Point; kind: InputKind; text: string }[] = [];
+    for (const [dy, row] of rows.entries()) {
+      for (const [dx, value] of row.split("\t").entries()) {
+        const cell: Point = [selected[0] + dx, selected[1] + dy];
+        if (edits.length >= 100000 || cell.some(n => n > MAX_COORDINATE)) {
+          report(tr("粘贴范围超出限制", "Paste range exceeds workbook limits"),true);
+          return;
+        }
+        edits.push({cell, kind:smartInput(value,"auto"), text:value});
+      }
+    }
+    void perform([{action:"set_many", edits}]);
   }
 
   function saveCode() {
@@ -539,6 +662,18 @@ function App() {
   }, [picking, programEditor, search, locale]);
 
   const commands = [
+    { title: tr("新建工作簿", "New workbook"), category: tr("文件", "File"), keywords: "new workbook", run: newWorkbook, disabled: !enabled },
+    { title: tr("打开工作簿", "Open workbook"), category: tr("文件", "File"), keywords: "open SQLite lattice", run: () => workbookFile("open"), disabled: !enabled },
+    { title: tr("保存工作簿", "Save workbook"), category: tr("文件", "File"), keywords: "save SQLite lattice", run: () => workbookFile("save"), disabled: !enabled },
+    { title: tr("工作簿另存为", "Save workbook as"), category: tr("文件", "File"), keywords: "save as SQLite lattice", run: () => workbookFile("save_as"), disabled: !enabled },
+    { title: tr("新建工作表", "New worksheet"), category: tr("文件", "File"), keywords: "sheet tab", run: addSheet, disabled: !enabled },
+    { title: tr("重命名工作表", "Rename worksheet"), category: tr("文件", "File"), keywords: "sheet rename", run: () => setRename(sheetName(sheetId)), disabled: !enabled },
+    { title: tr("删除当前工作表", "Delete current worksheet"), category: tr("文件", "File"), keywords: "sheet delete", run: () => setConfirmDelete(true), disabled: !enabled || sheets.length < 2 },
+    { title: tr("复制工作表", "Duplicate worksheet"), category: tr("文件", "File"), keywords: "sheet copy clone", run: () => perform([{action:"copy_sheet",name:tr(`${sheetName(sheetId)} 副本`,`${sheetName(sheetId)} copy`)}]), disabled: !enabled },
+    { title: tr("工作表向前移动", "Move worksheet left"), category: tr("文件", "File"), keywords: "sheet order", run: () => perform([{action:"move_sheet",index:sheets.indexOf(sheetId)-1}]), disabled: !enabled || sheets.indexOf(sheetId) <= 0 },
+    { title: tr("工作表向后移动", "Move worksheet right"), category: tr("文件", "File"), keywords: "sheet order", run: () => perform([{action:"move_sheet",index:sheets.indexOf(sheetId)+1}]), disabled: !enabled || sheets.indexOf(sheetId) >= sheets.length-1 },
+    { title: tr("停止程序", "Stop Program"), category: tr("程序", "Program"), keywords: "cancel stop", run: () => perform([{action:"cancel_run"}]), disabled: !enabled || (!active && current?.status !== "queued") },
+    { title: snapshot?.data.schedule_paused ? tr("继续自动计算", "Resume automatic calculation") : tr("暂停自动计算", "Pause automatic calculation"), category: tr("程序", "Program"), keywords: "pause resume queue", run: () => perform([{action:"set_schedule_paused",paused:!snapshot?.data.schedule_paused}]), disabled: !enabled },
     { title: tr("新建程序", "New Program"), category: tr("程序", "Program"), keywords: "新建 编程", run: createProgram, disabled: programEditor || !enabled || current?.kind !== "empty" },
     { title: tr("编辑程序", "Edit Program"), category: tr("程序", "Program"), keywords: "code 全屏 编程 代码 源码", run: openProgramEditor, disabled: programEditor || !enabled || !isProgram },
     { title: tr("运行程序", "Run Program"), category: tr("程序", "Program"), keywords: "run execute 执行 计算", run: runCode, disabled: !enabled || !isProgram || active },
@@ -671,6 +806,10 @@ function App() {
           <ToolbarButton icon={<Play16Filled/>} disabled={!enabled || !isProgram || active} onClick={runCode}>{tr("运行", "Run")}</ToolbarButton>
           <ToolbarButton icon={<Delete16Regular/>} disabled={!enabled || !isProgram || active || !!picking}
             onClick={clearProgram}>{tr("移除程序", "Remove Program")}</ToolbarButton>
+          <ToolbarButton disabled={!enabled || (!active && current?.status !== "queued")} onClick={() => void perform([{action:"cancel_run"}])}>{tr("停止", "Stop")}</ToolbarButton>
+          <ToolbarButton disabled={!enabled} onClick={() => void perform([{action:"set_schedule_paused",paused:!snapshot?.data.schedule_paused}])}>
+            {snapshot?.data.schedule_paused ? tr("继续计算", "Resume calculation") : tr("暂停计算", "Pause calculation")}
+          </ToolbarButton>
           <ToolbarDivider/>
           <ToolbarButton icon={<DocumentBulletList20Regular/>} aria-expanded={logOpen} aria-controls="execution-log"
             onClick={() => setLogOpen(value => !value)}>{tr("执行日志", "Execution log")}</ToolbarButton>
@@ -686,6 +825,11 @@ function App() {
       </div>
       <div id="ribbon-file" role="tabpanel" aria-labelledby="ribbon-tab-file" hidden={ribbonTab !== "file"}>
         <Toolbar className="toolbar" size="small" aria-label={tr("文件命令", "File commands")}>
+          <ToolbarButton disabled={!enabled} onClick={newWorkbook}>{tr("新建工作簿", "New workbook")}</ToolbarButton>
+          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("open")}>{tr("打开", "Open")}</ToolbarButton>
+          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("save")}>{tr("保存", "Save")}</ToolbarButton>
+          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("save_as")}>{tr("另存为", "Save as")}</ToolbarButton>
+          <ToolbarDivider/>
           <ToolbarButton disabled={!enabled} onClick={() => setExportOpen(true)}>{tr("导出为 PDF", "Export as PDF")}</ToolbarButton>
         </Toolbar>
       </div>
@@ -715,24 +859,25 @@ function App() {
     <div className="body">
       <main className="workspace" aria-label={sheetName(sheetId)}>
         <Grid key={sheetId} {...{ view, selected, areas, dark, zoom, edit, onViewport, onScroll }}
-          cells={snapshot?.data.cells ?? []} disabled={!enabled} picking={!!picking} onSelect={choose} onRange={chooseRange} onEdit={editPoint}
+          cells={snapshot?.data.cells ?? []} onPaste={pasteCells} disabled={!enabled} picking={!!picking} onSelect={choose} onRange={chooseRange} onEdit={editPoint}
           columnWidths={columnWidths[sheetId]} onColumnWidth={setColumnWidth} rowHeights={rowHeights[sheetId]} onRowHeight={setRowHeight} onHeader={selectHeader}
           onConfirmRange={finishFunction} onDelete={clearProgram}
           onEnter={text => { if (edit) saveValue(text, "auto", edit.point); setEdit(null); document.getElementById("grid")?.focus(); }} onCancel={cancel}/>
         <div className="sheet-strip">
           <TabList className="sheet-tabs" size="small" selectedValue={sheetId} aria-label={tr("工作表", "Worksheet")}
             onTabSelect={(_, data) => switchSheet(data.value as number)}>
-            {sheets.map(id => <Tab key={id} value={id} disabled={busy}>{sheetName(id)}</Tab>)}
+            {sheets.map(id => <Tab key={id} value={id} title={tr(`工作表 ID ${id}`, `Worksheet ID ${id}`)} disabled={busy}>{sheetName(id)}</Tab>)}
           </TabList>
-          {!nativeWorkflow && <div className="sheet-actions">
+          <div className="sheet-actions">
             <Tooltip content={tr("新建工作表", "New worksheet")} relationship="label" showDelay={HINT_DELAY}>
               <Button size="small" appearance="subtle" icon={<Add16Regular/>} disabled={!enabled} onClick={addSheet}/>
             </Tooltip>
+            <Button size="small" appearance="subtle" icon={<Edit16Regular/>} aria-label={tr("重命名工作表", "Rename worksheet")} disabled={!enabled} onClick={() => setRename(sheetName(sheetId))}/>
             <Tooltip content={sheets.length === 1 ? tr("至少保留一张工作表", "Keep at least one worksheet") : tr("删除当前工作表", "Delete current worksheet")} relationship="description" showDelay={HINT_DELAY}>
               <Button size="small" appearance="subtle" icon={<Delete16Regular/>} aria-label={tr("删除当前工作表", "Delete current worksheet")}
                 disabled={!enabled || sheets.length === 1} onClick={() => setConfirmDelete(true)}/>
             </Tooltip>
-          </div>}
+          </div>
         </div>
       </main>
       {panel && <aside id="inspector" className="inspector" aria-label={tr("单元格检查器", "Cell inspector")}
@@ -830,6 +975,27 @@ function App() {
         <Slider size="small" min={75} max={150} step={5} value={zoom} aria-label={tr("缩放网格", "Grid zoom")} onChange={(_, data) => setZoom(data.value)}/><span className="zoom-value">{zoom}%</span>
       </>}
     </footer>
+    <input ref={fileInput} hidden type="file" accept=".json,.lattice.json,application/json" onChange={async event => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = "";
+      if (!file) return;
+      if (file.size > 12 * 1024 * 1024) { report(tr("文件超过 12 MiB", "File exceeds 12 MiB"),true); return; }
+      try { await perform([{ action: "import_workbook", contents: await file.text() }]); }
+      catch (error) { report(String(error),true,true); }
+    }}/>
+    <Dialog open={rename !== null} onOpenChange={(_,data) => { if (!data.open) setRename(null); }}>
+      <DialogSurface><form onSubmit={event => {
+        event.preventDefault();
+        if (!rename?.trim()) return;
+        void perform([{action:"rename_sheet",name:rename.trim()}]).then(ok => { if (ok) setRename(null); });
+      }}><DialogBody>
+        <DialogTitle>{tr("重命名工作表", "Rename worksheet")}</DialogTitle>
+        <DialogContent><Input autoFocus value={rename ?? ""} aria-label={tr("工作表名称", "Worksheet name")} onChange={(_,data) => setRename(data.value)}/></DialogContent>
+        <DialogActions><Button onClick={() => setRename(null)}>{tr("取消", "Cancel")}</Button>
+          <Button type="submit" appearance="primary" disabled={!rename?.trim()}>{tr("保存", "Save")}</Button>
+        </DialogActions>
+      </DialogBody></form></DialogSurface>
+    </Dialog>
     <Dialog open={confirmDelete} onOpenChange={(_, data) => setConfirmDelete(data.open)}>
       <DialogSurface><DialogBody>
         <DialogTitle>{tr(`删除${sheetName(sheetId)}？`, `Delete ${sheetName(sheetId)}?`)}</DialogTitle>

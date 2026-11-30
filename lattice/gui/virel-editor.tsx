@@ -12,10 +12,10 @@ import { errorLabel, LocaleContext, translate, type Translate } from "./locale";
 const keywords = new Set("if else while break continue return func class extends new init this super try catch link public private and or not".split(" "));
 const bindings = ["__self__", "__selector__", "__selection__", "__current__"];
 const api = {
-  grid: ["cell(x, y)", "range(x1, y1, x2, y2)", "select(target, ...)", "selection()", "selector()", "current()", "self()"],
+  grid: ["cell(x, y)", "cell(x, y, sheetId)", "range(x1, y1, x2, y2)", "range(x1, y1, x2, y2, sheetId)", "sheetId()", "select(target, ...)", "selection()", "selector()", "current()", "self()"],
   workflow: ["input()", "wait(x, y) / wait(cell)", "httpGet(url)", "httpPost(url, body)", "json(text, path)"],
   math: ["sum(values)", "average(values)", "sort(values)", "product(values)", "pow(base, exponent)", "abs(value)", "min(a, b)", "max(a, b)", "factorial(n)"],
-  cell: ["get()", "set(value)", "clear()", "x()", "y()", "type()", "empty()", "offset(dx, dy)", "fillColor()", "textColor()", "fontSize()", "source()", "status()", "mode()", "setFillColor(color)", "setTextColor(color)", "setFontSize(size)", "setType(type)", "setSource(source)", "setMode(mode)"],
+  cell: ["get()", "sheetId()", "set(value)", "clear()", "x()", "y()", "type()", "empty()", "offset(dx, dy)", "fillColor()", "textColor()", "fontSize()", "source()", "status()", "mode()", "setFillColor(color)", "setTextColor(color)", "setFontSize(size)", "setType(type)", "setSource(source)", "setMode(mode)"],
   selection: ["size()", "empty()", "objects()", "cells()", "values()", "contains(cell)", "union(other)", "intersection(other)", "difference(other)", "offset(dx, dy)", "bounds()", "fill(value)", "clear()", "width()", "height()", "matrix()", "setMatrix(rows)"],
   selector: ["selection()", "current()", "select(target, ...)", "add(target, ...)", "remove(target, ...)", "move(dx, dy)", "clear()"],
 } as const;

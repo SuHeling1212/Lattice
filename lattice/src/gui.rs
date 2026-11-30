@@ -9,7 +9,8 @@ use serde_json::{json, Value as Json};
 use std::cell::RefCell;
 
 #[cfg(target_arch = "wasm32")]
-const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+const REQUEST_LIMIT: usize = 28 * 1024 * 1024;
+const PORTABLE_LIMIT: usize = 12 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
@@ -134,11 +135,19 @@ fn export_workbook(document: &Document) -> Result<String> {
         high_water: document.high_water,
         sheets,
     };
-    serde_json::to_string(&portable).map_err(|e| Error::new(ErrorKind::InvalidJson, e.to_string()))
+    let text = serde_json::to_string(&portable)
+        .map_err(|e| Error::new(ErrorKind::InvalidJson, e.to_string()))?;
+    if text.len() > PORTABLE_LIMIT {
+        return Err(Error::new(
+            ErrorKind::ResourceLimit,
+            "workbook exceeds portable file limit",
+        ));
+    }
+    Ok(text)
 }
 
 fn import_workbook(contents: &str) -> Result<Document> {
-    if contents.len() > 12 * 1024 * 1024 {
+    if contents.len() > PORTABLE_LIMIT {
         return Err(Error::new(
             ErrorKind::ResourceLimit,
             "workbook exceeds portable file limit",

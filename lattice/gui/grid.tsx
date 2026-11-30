@@ -36,6 +36,7 @@ type Props = {
   onHeader: (axis: "row" | "column", index: number, multiple: boolean) => void;
   onConfirmRange: () => void;
   onDelete: () => void;
+  onPaste: (text: string) => void;
   onViewport: (columns: number, rows: number) => void;
   onScroll: (columnDelta: number, rowDelta: number) => void;
   onSelect: (point: Point, extend: boolean, multiple: boolean, reveal?: boolean) => void;
@@ -182,6 +183,11 @@ export function Grid(props: Props) {
   } : undefined;
   return <div className={`viewport${props.picking ? " picking" : ""}`} ref={host} onKeyDown={keyDown}>
     <canvas ref={canvas} id="grid" tabIndex={0} aria-label={tr("二维工作表，使用方向键移动，按 Enter 编辑", "Worksheet grid. Use arrow keys to move and Enter to edit.")}
+      onPaste={event => {
+        if (props.disabled || props.picking) return;
+        const text = event.clipboardData.getData("text/plain");
+        if (text) { event.preventDefault(); props.onPaste(text); }
+      }}
       onPointerDown={event => {
         dragged.current = false;
         if (props.disabled || event.button !== 0 || event.shiftKey) return;
