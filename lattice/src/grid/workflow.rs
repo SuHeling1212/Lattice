@@ -143,6 +143,7 @@ impl Workbook {
             return Ok(());
         }
         self.schedule.pending.remove(&cell);
+        self.mark_dirty(cell);
         self.unwatch(cell);
         let program = self.programs.get_mut(&cell).expect("validated Program");
         program.change_mode(mode);
@@ -301,6 +302,7 @@ impl Workbook {
             Ok(value)
         });
         self.unwatch(cell);
+        self.mark_dirty(cell);
         match result {
             Ok(value) => {
                 let mut changed = WorkflowChanges::default();
@@ -322,6 +324,7 @@ impl Workbook {
                             self.insert(target, entry);
                         }
                         Some(PendingContent::Program(mut program)) => {
+                            self.mark_dirty(target);
                             let existed = self.programs.contains_key(&target);
                             if !existed || self.get_ref(target) != &program.result {
                                 changed.values.push(target);
@@ -480,6 +483,9 @@ impl Workbook {
                     ProgramStatus::Running | ProgramStatus::Waiting
                 ) {
                     program.status = ProgramStatus::Pending;
+                    if let Some(dirty) = &self.dirty {
+                        dirty.borrow_mut().insert(target);
+                    }
                 }
             }
         }
@@ -499,6 +505,7 @@ impl Workbook {
                 changes.initialize_reactive.push(cell);
             }
             self.programs.insert(cell, program);
+            self.mark_dirty(cell);
         }
         self.schedule_wave(changes);
     }
@@ -569,6 +576,7 @@ impl Workbook {
     }
 
     fn record_cancelled(&mut self, cell: Cell, task: Queued) {
+        self.mark_dirty(cell);
         let program = self.programs.get_mut(&cell).expect("cancelled Program");
         program.status = ProgramStatus::Cancelled;
         program.error = None;

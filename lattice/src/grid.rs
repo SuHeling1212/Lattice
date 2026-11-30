@@ -8,6 +8,7 @@ pub use workflow::{CancellationToken, ProgramMode, RunEvent, ScheduleState, Sche
 
 use crate::{language, Error, ErrorKind, Result, Value};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -494,6 +495,7 @@ pub struct Workbook {
     watchers: BTreeMap<Cell, BTreeSet<Cell>>,
     events: Vec<RunEvent>,
     schedule: workflow::Schedule,
+    pub(crate) dirty: Option<RefCell<BTreeSet<Cell>>>,
 }
 
 impl Default for Workbook {
@@ -508,6 +510,7 @@ impl Default for Workbook {
             watchers: BTreeMap::new(),
             events: Vec::new(),
             schedule: workflow::Schedule::default(),
+            dirty: None,
         }
     }
 }
@@ -544,6 +547,12 @@ impl Workbook {
             self.cell_on(sheet, x1, y1)?,
             self.cell_on(sheet, x2, y2)?,
         ))
+    }
+
+    fn mark_dirty(&self, cell: Cell) {
+        if let Some(dirty) = &self.dirty {
+            dirty.borrow_mut().insert(cell);
+        }
     }
 
     pub(crate) fn remove_sheet(&mut self, sheet: u32) {
@@ -615,6 +624,12 @@ impl Workbook {
             })
             .collect::<Result<Vec<_>>>()?;
         self.events.clear();
+        for (cell, _) in &values {
+            self.mark_dirty(*cell);
+        }
+        for (cell, _) in &colors {
+            self.mark_dirty(*cell);
+        }
         self.values.extend(values);
         self.colors.extend(colors);
         self.initialize_copies(programs);
@@ -671,6 +686,7 @@ impl Workbook {
     }
 
     fn store_cell_colors(&mut self, cell: Cell, colors: CellColors) {
+        self.mark_dirty(cell);
         if colors.background.is_none() && colors.foreground.is_none() && colors.font_size.is_none()
         {
             self.colors.remove(&cell);
@@ -748,6 +764,7 @@ impl Workbook {
     }
 
     fn insert(&mut self, cell: Cell, value: Value) {
+        self.mark_dirty(cell);
         if value == Value::Null {
             self.values.remove(&cell);
         } else {
@@ -796,6 +813,7 @@ impl Workbook {
         if self.schedule.is_queued(cell) {
             program.status = ProgramStatus::Queued;
         }
+        self.mark_dirty(cell);
         Ok(())
     }
 

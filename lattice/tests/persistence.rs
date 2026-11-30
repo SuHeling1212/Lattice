@@ -213,7 +213,7 @@ fn interrupted_sqlite_writer_fixture() {
     };
     let db = rusqlite::Connection::open(file).unwrap();
     db.execute_batch(
-        "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE sheets SET snapshot=zeroblob(1048576);",
+        "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE cells SET snapshot=zeroblob(1048576);",
     )
     .unwrap();
     // Skip destructors and leave the database in the middle of a write.
@@ -257,4 +257,54 @@ fn saving_a_pending_wave_preserves_the_prior_file() {
     let new = persistence::load(&file).unwrap();
     let new = new.grid();
     assert_eq!(new.get(new.cell(2, 1).unwrap()).unwrap(), 2.into());
+}
+
+#[test]
+fn legacy_v1_migrates_and_incremental_saves_touch_only_changed_cells() {
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "PRAGMA application_id=1279349844; PRAGMA user_version=1;
+        CREATE TABLE sheets(id INTEGER PRIMARY KEY, name TEXT, snapshot BLOB);",
+    )
+    .unwrap();
+    let legacy = br#"{"cells":[{"at":[1,1],"style":null,"content":{"type":"value","data":{"type":"number","data":["7","1"]}}},{"at":[2,1],"style":null,"content":{"type":"value","data":{"type":"number","data":["8","1"]}}}]}"#;
+    db.execute(
+        "INSERT INTO sheets VALUES (4,'Old',?1)",
+        [legacy.as_slice()],
+    )
+    .unwrap();
+    let mut doc = persistence::load(&file).unwrap();
+    let old = doc.grid().cell_on(4, 1, 1).unwrap();
+    assert_eq!(doc.grid().get(old).unwrap(), 7.into());
+    persistence::save(&file, &doc).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        3
+    );
+    db.execute_batch("CREATE TABLE count_updates(n INTEGER);
+        CREATE TRIGGER track AFTER UPDATE ON cells BEGIN INSERT INTO count_updates VALUES (new.x); END;").unwrap();
+    let stale = persistence::load(&file).unwrap();
+    doc.grid_mut().set(old, 12.into()).unwrap();
+    persistence::save(&file, &doc).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM count_updates", [], |r| r
+            .get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
+    assert!(persistence::save(&file, &stale)
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    let reopened = persistence::load(&file).unwrap();
+    assert_eq!(
+        reopened
+            .grid()
+            .get(reopened.grid().cell_on(4, 1, 1).unwrap())
+            .unwrap(),
+        12.into()
+    );
 }

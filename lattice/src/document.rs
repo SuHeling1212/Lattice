@@ -20,17 +20,22 @@ pub struct Document {
     sheets: BTreeMap<SheetId, Sheet>,
     order: Vec<SheetId>,
     pub(crate) high_water: SheetId,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) saved: std::cell::RefCell<Option<crate::persistence::SavePoint>>,
 }
 
 impl Default for Document {
     fn default() -> Self {
         let mut grid = Workbook::default();
         grid.sheets.clear();
+        grid.dirty = Some(Default::default());
         Self {
             grid,
             sheets: BTreeMap::new(),
             order: Vec::new(),
             high_water: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved: Default::default(),
         }
     }
 }

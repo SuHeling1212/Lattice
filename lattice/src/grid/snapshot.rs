@@ -42,8 +42,8 @@ pub(crate) struct SheetSnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
-struct CellRecord {
-    at: Point,
+pub(crate) struct CellRecord {
+    pub(crate) at: Point,
     style: Option<CellColors>,
     content: Content,
 }
@@ -161,74 +161,104 @@ impl StoredValue {
     }
 }
 
+impl CellRecord {
+    pub(crate) fn capture(grid: &Workbook, cell: Cell) -> Result<Option<Self>> {
+        let sheet = cell.sheet();
+        let style = grid.cell_colors(cell).cloned();
+        let content = if let Some(program) = grid.programs.get(&cell) {
+            program.check_inactive()?;
+            let selection = program
+                .selection
+                .objects()
+                .map(|target| match target {
+                    Target::Cell(cell) => StoredTarget::Cell(StoredRef::capture(cell, sheet)),
+                    Target::Rectangle(range) => {
+                        let (a, b) = range.corners();
+                        StoredTarget::Rectangle(
+                            StoredRef::capture(a, sheet),
+                            StoredRef::capture(b, sheet),
+                        )
+                    }
+                })
+                .collect();
+            let refs = |cells: &BTreeSet<Cell>| {
+                cells
+                    .iter()
+                    .map(|&c| StoredRef::capture(c, sheet))
+                    .collect()
+            };
+            Content::Program(Box::new(StoredProgram {
+                source: program.source.clone(),
+                mode: program.mode,
+                result: program
+                    .has_result
+                    .then(|| StoredValue::capture(&program.result, 0))
+                    .transpose()?,
+                status: program.status,
+                selection,
+                reads: refs(&program.reads),
+                retry_reads: refs(&program.retry_reads),
+                error: program.error.clone(),
+                triggers: program
+                    .triggers
+                    .iter()
+                    .map(|&c| StoredRef::capture(c, sheet))
+                    .collect(),
+            }))
+        } else if let Some(value) = grid.values.get(&cell) {
+            Content::Value(StoredValue::capture(value, 0)?)
+        } else if style.is_some() {
+            Content::Empty
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            at: point(cell),
+            style,
+            content,
+        }))
+    }
+
+    pub(crate) fn restore(self, grid: &mut Workbook, sheet: u32) -> Result<()> {
+        let cell = grid.cell_on(sheet, self.at[0], self.at[1])?;
+        if let Some(style) = self.style {
+            grid.set_cell_colors(cell, style)?;
+        }
+        match self.content {
+            Content::Empty => {}
+            Content::Value(value) => grid.insert(cell, value.restore(0)?),
+            Content::Program(stored) => {
+                let program = stored.restore(grid, cell)?;
+                grid.programs.insert(cell, program);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl SheetSnapshot {
-    pub(crate) fn capture(grid: &Workbook, sheet: u32) -> Result<Self> {
+    pub(crate) fn ensure_saveable(grid: &Workbook) -> Result<()> {
         if grid.queued_programs() != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidProgramState,
                 "finish or cancel queued programs before saving",
             ));
         }
+        for program in grid.programs.values() {
+            program.check_inactive()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn capture(grid: &Workbook, sheet: u32) -> Result<Self> {
         let mut cells = Vec::new();
-        for (cell, value) in grid
+        for (cell, _) in grid
             .occupied_cells()
             .filter(|(cell, _)| cell.sheet() == sheet)
         {
-            let content = if let Some(program) = grid.programs.get(&cell) {
-                program.check_inactive()?;
-                let selection = program
-                    .selection
-                    .objects()
-                    .map(|target| match target {
-                        Target::Cell(cell) => StoredTarget::Cell(StoredRef::capture(cell, sheet)),
-                        Target::Rectangle(range) => {
-                            let (a, b) = range.corners();
-                            StoredTarget::Rectangle(
-                                StoredRef::capture(a, sheet),
-                                StoredRef::capture(b, sheet),
-                            )
-                        }
-                    })
-                    .collect();
-                Content::Program(Box::new(StoredProgram {
-                    source: program.source.clone(),
-                    mode: program.mode,
-                    result: program
-                        .has_result
-                        .then(|| StoredValue::capture(&program.result, 0))
-                        .transpose()?,
-                    status: program.status,
-                    selection,
-                    reads: program
-                        .reads
-                        .iter()
-                        .copied()
-                        .map(|cell| StoredRef::capture(cell, sheet))
-                        .collect(),
-                    retry_reads: program
-                        .retry_reads
-                        .iter()
-                        .copied()
-                        .map(|cell| StoredRef::capture(cell, sheet))
-                        .collect(),
-                    error: program.error.clone(),
-                    triggers: program
-                        .triggers
-                        .iter()
-                        .copied()
-                        .map(|cell| StoredRef::capture(cell, sheet))
-                        .collect(),
-                }))
-            } else if value == &Value::Null {
-                Content::Empty
-            } else {
-                Content::Value(StoredValue::capture(value, 0)?)
-            };
-            cells.push(CellRecord {
-                at: point(cell),
-                style: grid.cell_colors(cell).cloned(),
-                content,
-            });
+            if let Some(record) = CellRecord::capture(grid, cell)? {
+                cells.push(record);
+            }
         }
         Ok(Self { cells })
     }
@@ -236,23 +266,11 @@ impl SheetSnapshot {
     pub(crate) fn restore_into(self, grid: &mut Workbook, sheet: u32) -> Result<()> {
         let mut seen = BTreeSet::new();
         for record in self.cells {
-            let cell = grid.cell_on(sheet, record.at[0], record.at[1])?;
-            if !seen.insert(cell) {
+            if !seen.insert(record.at) {
                 return Err(invalid("duplicate stored cell"));
             }
-            if let Some(style) = record.style {
-                grid.set_cell_colors(cell, style)?;
-            }
-            match record.content {
-                Content::Empty => {}
-                Content::Value(value) => grid.insert(cell, value.restore(0)?),
-                Content::Program(stored) => {
-                    let program = stored.restore(grid, cell)?;
-                    grid.programs.insert(cell, program);
-                }
-            }
+            record.restore(grid, sheet)?;
         }
-
         Ok(())
     }
 
