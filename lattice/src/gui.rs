@@ -136,10 +136,13 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
             input_value(kind, text).and_then(|value| book.set(selected, value))
         }
         Action::SetMany { edits } => {
-            let prepared = edits.into_iter().map(|edit| {
-                let [x, y] = edit.cell;
-                Ok((book.cell(x, y)?, input_value(edit.kind, edit.text)?))
-            }).collect::<Result<Vec<_>>>();
+            let prepared = edits
+                .into_iter()
+                .map(|edit| {
+                    let [x, y] = edit.cell;
+                    Ok((book.cell(x, y)?, input_value(edit.kind, edit.text)?))
+                })
+                .collect::<Result<Vec<_>>>();
             prepared.and_then(|writes| book.set_many(writes))
         }
         Action::SetColors { colors } => book.set_cell_colors(selected, colors),
@@ -191,6 +194,7 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
                     "program": coordinate(event.program),
                     "triggers": coordinates(event.triggers.iter().copied()),
                     "changed": event.changed,
+                    "cancelled": event.cancelled,
                     "error": event.error.as_ref().map(describe_error)
                 })
             })
@@ -200,6 +204,7 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     };
     json!({
         "events": events,
+        "queued_programs": book.queued_programs(),
         "cells": cells,
         "selected": describe_selected(book, selected),
         "error": error.as_ref().map(describe_error)

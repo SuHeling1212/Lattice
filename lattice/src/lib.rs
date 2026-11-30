@@ -9,7 +9,10 @@ mod language;
 pub mod persistence;
 
 pub use document::{Document, Sheet, SheetId};
-pub use grid::{Cell, ProgramMode, ProgramStatus, Range, RunEvent, Selection, Selector, Workbook};
+pub use grid::{
+    CancellationToken, Cell, ProgramMode, ProgramStatus, Range, RunEvent, ScheduleState,
+    ScheduleWave, Selection, Selector, Workbook,
+};
 pub use language::Object;
 use num_rational::BigRational;
 use std::{error::Error as StdError, fmt, sync::Arc};
@@ -83,6 +86,7 @@ pub enum ErrorKind {
     ProtectedProgram,
     InvalidProgramState,
     ResourceLimit,
+    Cancelled,
     DependencyCycle,
     ReactiveWrite,
     LinkCycle,

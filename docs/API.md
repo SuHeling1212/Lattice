@@ -5,3 +5,11 @@
 WASM Worker 与 Tauri 继续使用 JSON 请求。`set_many` 增量命令沿用现有视口、选中坐标和类型化输入，`edits` 每项为 `{cell:[x,y],kind,text}`。响应包括视口、选中格、结构化错误与自动运行事件。客户端可以用一次响应更新视图和日志。原生宿主尚用轮询追踪异步运行；待多表文件接入 UI 时，引入版本化通知和重同步策略，避免第二套计算逻辑。
 
 SQLite 操作位于原生 API，取独立文件路径。CLI 可分别创建/保存与重开/继续计算，当前界面未连接 SQLite。
+
+## 0.2 阶段 B 调度 API
+
+- `set_many_deferred` 提交普通输入并合并调度原因；`set_many` 还会推进一个默认波次。
+- `run_schedule_wave(limit, token)` 推进一个波次，返回状态、尝试次数与剩余任务。尝试可能推迟提交，`run_events()` 只记录这个波次的已完成、失败和取消事件。
+- `pause_schedule`、`resume_schedule` 改变后续波次的控制状态。`drain_schedule(token)` 连续推进多个有界波次。
+- `cancel_queued(cell)` 取消单个待运行任务；可在线程间传递的 `CancellationToken` 可协作中断正在执行的波次。
+- GUI 响应可显示 `queued_programs` 和执行事件的 `cancelled`。主动续跑、暂停、取消与推送通知待 F 阶段接入桌面协议。

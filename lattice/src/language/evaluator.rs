@@ -69,6 +69,7 @@ pub(super) fn execute(code: &[Statement], execution: &mut Execution<'_>) -> Resu
         }
     }
     let result = evaluator.statements(code)?.value();
+    evaluator.execution.check_cancelled()?;
     check_deadline(evaluator.deadline)?;
     result
 }
@@ -97,6 +98,9 @@ struct Evaluator<'a, 'b> {
 
 impl Evaluator<'_, '_> {
     fn step(&mut self, location: (usize, usize)) -> Result<()> {
+        self.execution
+            .check_cancelled()
+            .map_err(|error| error.at(location))?;
         self.steps_left = self.steps_left.checked_sub(1).ok_or_else(|| {
             Error::new(
                 ErrorKind::ResourceLimit,
@@ -131,7 +135,10 @@ impl Evaluator<'_, '_> {
             StatementKind::Function(_) | StatementKind::Class(_) => {}
             StatementKind::Try(body, name, handler) => match self.statements(body) {
                 Err(error)
-                    if !matches!(error.kind, ErrorKind::ResourceLimit | ErrorKind::Syntax) =>
+                    if !matches!(
+                        error.kind,
+                        ErrorKind::ResourceLimit | ErrorKind::Syntax | ErrorKind::Cancelled
+                    ) =>
                 {
                     let prior = self.env.replace(name, Value::Caught(error.into()));
                     let result = self.statements(handler);

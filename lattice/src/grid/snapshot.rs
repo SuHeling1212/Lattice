@@ -138,6 +138,12 @@ impl StoredValue {
 
 impl SheetSnapshot {
     pub(crate) fn capture(grid: &Workbook) -> Result<Self> {
+        if grid.queued_programs() != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidProgramState,
+                "finish or cancel queued programs before saving",
+            ));
+        }
         let mut cells = Vec::new();
         for (cell, value) in grid.occupied_cells() {
             let content = if let Some(program) = grid.programs.get(&cell) {
@@ -257,8 +263,10 @@ impl SheetSnapshot {
 
 impl StoredProgram {
     fn restore(self, grid: &Workbook, cell: Cell) -> Result<Program> {
-        if matches!(self.status, ProgramStatus::Running | ProgramStatus::Waiting)
-            || self.reads.len() > MAX_SELECTION
+        if matches!(
+            self.status,
+            ProgramStatus::Running | ProgramStatus::Waiting | ProgramStatus::Queued
+        ) || self.reads.len() > MAX_SELECTION
             || self.retry_reads.len() > MAX_SELECTION
         {
             return Err(invalid("invalid stored Program state"));

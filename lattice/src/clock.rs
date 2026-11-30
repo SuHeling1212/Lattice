@@ -8,7 +8,11 @@ pub(crate) struct Deadline(Instant);
 #[cfg(not(target_arch = "wasm32"))]
 impl Deadline {
     pub fn start() -> Self {
-        Self(Instant::now() + Duration::from_secs(5))
+        Self::after_ms(5_000)
+    }
+
+    pub fn after_ms(milliseconds: u64) -> Self {
+        Self(Instant::now() + Duration::from_millis(milliseconds))
     }
 
     pub fn extend(&mut self, duration: Duration) {
@@ -33,8 +37,12 @@ pub(crate) struct Deadline(f64);
 #[cfg(target_arch = "wasm32")]
 impl Deadline {
     pub fn start() -> Self {
+        Self::after_ms(5_000)
+    }
+
+    pub fn after_ms(milliseconds: u64) -> Self {
         // The host provides milliseconds from its monotonic performance clock.
-        Self(unsafe { monotonic_ms() } + 5_000.0)
+        Self(unsafe { monotonic_ms() } + milliseconds as f64)
     }
 
     pub fn expired(self) -> bool {

@@ -564,6 +564,8 @@ function App() {
     : status === "running" ? tr("运行中", "Running")
     : status === "failed" ? tr("执行失败", "Failed")
     : status === "pending" ? tr("等待运行", "Pending")
+    : status === "queued" ? tr("已排队", "Queued")
+    : status === "cancelled" ? tr("已取消", "Cancelled")
     : current?.has_result ? tr("成功", "Succeeded") : tr("未运行", "Idle");
 
   async function copyEndpoint() {

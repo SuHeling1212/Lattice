@@ -4,7 +4,7 @@ pub(crate) mod snapshot;
 mod workflow;
 use input::convert_kind;
 pub(crate) use input::{input_value, InputKind};
-pub use workflow::{ProgramMode, RunEvent};
+pub use workflow::{CancellationToken, ProgramMode, RunEvent, ScheduleState, ScheduleWave};
 
 use crate::{language, Error, ErrorKind, Result, Value};
 use std::{
@@ -343,9 +343,11 @@ pub struct Selector(pub(crate) Cell);
 pub enum ProgramStatus {
     Idle,
     Pending,
+    Queued,
     Running,
     Waiting,
     Failed,
+    Cancelled,
 }
 
 impl ProgramStatus {
@@ -353,9 +355,11 @@ impl ProgramStatus {
         match self {
             Self::Idle => "idle",
             Self::Pending => "pending",
+            Self::Queued => "queued",
             Self::Running => "running",
             Self::Waiting => "waiting",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -473,6 +477,7 @@ pub struct Workbook {
     programs: BTreeMap<Cell, Program>,
     watchers: BTreeMap<Cell, BTreeSet<Cell>>,
     events: Vec<RunEvent>,
+    schedule: workflow::Schedule,
 }
 
 impl Default for Workbook {
@@ -484,6 +489,7 @@ impl Default for Workbook {
             programs: BTreeMap::new(),
             watchers: BTreeMap::new(),
             events: Vec::new(),
+            schedule: workflow::Schedule::default(),
         }
     }
 }
@@ -561,6 +567,16 @@ impl Workbook {
 
     /// Apply validated ordinary writes together, then recalculate once.
     pub fn set_many(&mut self, edits: impl IntoIterator<Item = (Cell, Value)>) -> Result<()> {
+        self.set_many_deferred(edits)?;
+        self.advance_schedule(workflow::MAX_WAVE_RUNS, None);
+        Ok(())
+    }
+
+    /// Commit inputs and merge their causes into the queue without running it.
+    pub fn set_many_deferred(
+        &mut self,
+        edits: impl IntoIterator<Item = (Cell, Value)>,
+    ) -> Result<()> {
         self.events.clear();
         let mut staged = BTreeMap::new();
         for (cell, value) in edits {
@@ -577,7 +593,7 @@ impl Workbook {
                 changed.push(cell);
             }
         }
-        self.schedule(changed);
+        self.enqueue(changed);
         Ok(())
     }
 
@@ -621,11 +637,16 @@ impl Workbook {
 
     pub fn replace_program_source(&mut self, cell: Cell, source: &str) -> Result<()> {
         self.events.clear();
-        self.program(cell)?;
-        self.programs
+        self.program(cell)?.check_inactive()?;
+        let program = self
+            .programs
             .get_mut(&cell)
-            .expect("program validated above")
-            .replace_source(source)
+            .expect("program validated above");
+        program.replace_source(source)?;
+        if self.schedule.is_queued(cell) {
+            program.status = ProgramStatus::Queued;
+        }
+        Ok(())
     }
 
     pub(crate) fn change_kind(&mut self, cell: Cell, kind: InputKind) -> Result<()> {
@@ -682,6 +703,7 @@ pub(crate) struct Execution<'a> {
     reads: BTreeSet<Cell>,
     reactive: bool,
     pub effects: Option<&'a dyn WorkflowEffects>,
+    cancellation: Option<&'a CancellationToken>,
 }
 
 pub(crate) trait WorkflowEffects {
@@ -691,6 +713,19 @@ pub(crate) trait WorkflowEffects {
 }
 
 impl Execution<'_> {
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
+        if self
+            .cancellation
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(Error::new(
+                ErrorKind::Cancelled,
+                "Program execution cancelled",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn effects(&self) -> Result<&dyn WorkflowEffects> {
         self.effects.ok_or_else(|| {
             Error::new(

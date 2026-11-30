@@ -5,7 +5,7 @@ export type Point = [number, number];
 export type View = { origin: Point; width: number; height: number; offset?: Point };
 export type Kind = "empty" | "number" | "text" | "bool" | "object" | "program";
 export type InputKind = "empty" | "number" | "text" | "bool";
-export type ProgramStatus = "idle" | "pending" | "running" | "waiting" | "failed";
+export type ProgramStatus = "idle" | "pending" | "queued" | "running" | "waiting" | "failed" | "cancelled";
 export type CellColors = { background: string | null; foreground: string | null; font_size?: number | null };
 export type Cell = { x: number; y: number; kind: Kind; value: string; marked: boolean; colors?: CellColors | null; status: ProgramStatus | null };
 export type Coordinates = { cells: Point[]; remaining: number };
@@ -28,11 +28,12 @@ export type Selected = {
   program_error: CoreError | null;
 };
 export type CoreError = { kind: string; message: string; location?: Point | null };
-export type RunEvent = { program: Point; triggers: Coordinates; changed: boolean; error: CoreError | null };
+export type RunEvent = { program: Point; triggers: Coordinates; changed: boolean; cancelled?: boolean; error: CoreError | null };
 export type Trigger = "workbook" | "api" | "program";
 export type HostRun = { id: number; program: Point; trigger: Trigger; error: CoreError | null };
 export type Snapshot = {
   events?: RunEvent[];
+  queued_programs?: number;
   host_runs?: HostRun[];
   run_id?: number;
   api_origin?: string | null;

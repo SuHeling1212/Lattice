@@ -1,4 +1,6 @@
-use lattice::{parse_number, persistence, Document, ProgramMode, Value};
+use lattice::{
+    parse_number, persistence, CancellationToken, Document, ProgramMode, ScheduleState, Value,
+};
 use std::{error::Error, fs};
 
 pub const USAGE: &str = "\
@@ -53,6 +55,10 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 ("run", []) => Some(grid.run(cell)?),
                 _ => return Err(USAGE.into()),
             };
+            let schedule = grid.drain_schedule(&CancellationToken::default());
+            if schedule.state != ScheduleState::Drained {
+                return Err("workbook calculation did not finish".into());
+            }
             persistence::save(file, &document)?;
             if let Some(result) = output {
                 println!("{result}");

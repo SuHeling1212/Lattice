@@ -3,7 +3,13 @@ use super::{
     MAX_SELECTION,
 };
 use crate::{clock::Deadline, language, Error, ErrorKind, Result, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,9 +40,58 @@ pub struct RunEvent {
     pub triggers: Vec<Cell>,
     pub changed: bool,
     pub error: Option<Error>,
+    pub cancelled: bool,
 }
 
-const MAX_WAVE_RUNS: usize = 256;
+pub(super) const MAX_WAVE_RUNS: usize = 256;
+const WAVE_TARGET_MS: u64 = 50;
+const MAX_DRAIN_WAVES: usize = 512;
+
+#[derive(Clone, Default)]
+pub struct CancellationToken(Arc<AtomicBool>);
+
+impl CancellationToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleState {
+    Drained,
+    BudgetExhausted,
+    Paused,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduleWave {
+    pub state: ScheduleState,
+    pub attempts: usize,
+    pub remaining: usize,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Schedule {
+    pending: BTreeMap<Cell, Queued>,
+    paused: bool,
+}
+
+impl Schedule {
+    pub(super) fn is_queued(&self, cell: Cell) -> bool {
+        self.pending.contains_key(&cell)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Queued {
+    causes: BTreeSet<Cell>,
+    waiting_on: BTreeSet<Cell>,
+}
 
 pub(crate) struct RunAttempt {
     result: Result<Value>,
@@ -83,34 +138,72 @@ impl Workbook {
         if previous == mode {
             return Ok(());
         }
+        self.schedule.pending.remove(&cell);
         self.unwatch(cell);
         let program = self.programs.get_mut(&cell).expect("validated Program");
         program.change_mode(mode);
         if mode == ProgramMode::Reactive {
-            self.run(cell)?;
+            if self.schedule.paused {
+                self.schedule.pending.entry(cell).or_default();
+                program.status = ProgramStatus::Queued;
+            } else {
+                self.run(cell)?;
+            }
         } else {
+            if program.status == ProgramStatus::Queued {
+                program.status = ProgramStatus::Pending;
+            }
             self.watch(cell);
         }
         Ok(())
     }
 
     pub fn run(&mut self, cell: Cell) -> Result<Value> {
-        self.program(cell)?;
+        let program = self.program(cell)?;
+        program.check_inactive()?;
+        if program.mode == ProgramMode::Reactive
+            && self.queued_upstream(&program.reads, cell).is_some()
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidProgramState,
+                "Program is waiting for queued dependencies",
+            ));
+        }
+        let reactive = program.mode == ProgramMode::Reactive;
         self.events.clear();
-        let (output, changed) = self.run_once(cell, Vec::new())?;
+        let mut queued = self.schedule.pending.remove(&cell).unwrap_or_default();
+        let attempt = self.evaluate_program(cell, None)?;
+        if reactive {
+            if let Some(upstream) = self.queued_upstream(&attempt.reads, cell) {
+                queued.waiting_on.insert(upstream);
+                self.schedule.pending.insert(cell, queued);
+                self.programs.get_mut(&cell).expect("queued Program").status =
+                    ProgramStatus::Queued;
+                return Err(Error::new(
+                    ErrorKind::InvalidProgramState,
+                    "Program is waiting for queued dependencies",
+                ));
+            }
+        }
+        let (output, changed) =
+            self.finish_run(cell, queued.causes.into_iter().collect(), attempt)?;
         self.schedule_wave(changed);
         Ok(output)
-    }
-
-    fn run_once(&mut self, cell: Cell, triggers: Vec<Cell>) -> Result<(Value, WorkflowChanges)> {
-        let attempt = self.evaluate_program(cell, None)?;
-        self.finish_run(cell, triggers, attempt)
     }
 
     pub(crate) fn evaluate_program(
         &self,
         cell: Cell,
         effects: Option<&dyn WorkflowEffects>,
+    ) -> Result<RunAttempt> {
+        self.evaluate_with_cancellation(cell, effects, None)
+    }
+
+    fn evaluate_with_cancellation(
+        &self,
+        cell: Cell,
+        effects: Option<&dyn WorkflowEffects>,
+        cancellation: Option<&CancellationToken>,
     ) -> Result<RunAttempt> {
         let program = self.program(cell)?;
         let reactive = program.mode == ProgramMode::Reactive;
@@ -122,6 +215,7 @@ impl Workbook {
             selection: program.selection.clone(),
             reactive,
             effects: if reactive { None } else { effects },
+            cancellation,
         };
         let result = language::execute(&program.code, &mut execution);
         Ok(RunAttempt {
@@ -218,11 +312,12 @@ impl Workbook {
                             }
                             if self.programs.contains_key(&target) {
                                 self.unwatch(target);
+                                self.schedule.pending.remove(&target);
                                 self.programs.remove(&target);
                             }
                             self.insert(target, entry);
                         }
-                        Some(PendingContent::Program(program)) => {
+                        Some(PendingContent::Program(mut program)) => {
                             let existed = self.programs.contains_key(&target);
                             if !existed || self.get_ref(target) != &program.result {
                                 changed.values.push(target);
@@ -232,6 +327,13 @@ impl Workbook {
                             }
                             if edit.initialize_reactive {
                                 changed.initialize_reactive.push(target);
+                            } else if program.mode == ProgramMode::Manual {
+                                self.schedule.pending.remove(&target);
+                            }
+                            if self.schedule.pending.contains_key(&target) {
+                                program.status = ProgramStatus::Queued;
+                            } else if program.status == ProgramStatus::Queued {
+                                program.status = ProgramStatus::Pending;
                             }
                             self.values.remove(&target);
                             self.programs.insert(target, *program);
@@ -259,6 +361,7 @@ impl Workbook {
                     triggers,
                     changed: output_changed,
                     error: None,
+                    cancelled: false,
                 });
                 Ok((value, changed))
             }
@@ -275,6 +378,7 @@ impl Workbook {
                     triggers,
                     changed: false,
                     error: Some(error.clone()),
+                    cancelled: false,
                 });
                 Err(error)
             }
@@ -324,6 +428,7 @@ impl Workbook {
             program.check_inactive()?;
             self.events.clear();
             self.unwatch(cell);
+            self.schedule.pending.remove(&cell);
             self.programs.remove(&cell);
             self.insert(cell, value);
             self.schedule(vec![cell]);
@@ -354,16 +459,23 @@ impl Workbook {
         }
     }
 
-    fn enqueue(&mut self, changed: Vec<Cell>, pending: &mut BTreeMap<Cell, BTreeSet<Cell>>) {
+    pub(super) fn enqueue(&mut self, changed: Vec<Cell>) {
         for source in changed {
-            if let Some(targets) = self.watchers.get(&source) {
-                for target in targets {
-                    let program = self.programs.get_mut(target).expect("indexed Program");
-                    if program.mode == ProgramMode::Reactive {
-                        pending.entry(*target).or_default().insert(source);
-                    } else if !matches!(program.status, ProgramStatus::Running | ProgramStatus::Waiting) {
-                        program.status = ProgramStatus::Pending;
-                    }
+            for &target in self.watchers.get(&source).into_iter().flatten() {
+                let program = self.programs.get_mut(&target).expect("indexed Program");
+                if program.mode == ProgramMode::Reactive {
+                    self.schedule
+                        .pending
+                        .entry(target)
+                        .or_default()
+                        .causes
+                        .insert(source);
+                    program.status = ProgramStatus::Queued;
+                } else if !matches!(
+                    program.status,
+                    ProgramStatus::Running | ProgramStatus::Waiting
+                ) {
+                    program.status = ProgramStatus::Pending;
                 }
             }
         }
@@ -376,67 +488,194 @@ impl Workbook {
         });
     }
 
-    fn schedule_wave(&mut self, changes: WorkflowChanges) {
-        let mut pending = BTreeMap::new();
+    fn enqueue_changes(&mut self, changes: WorkflowChanges) {
         for cell in changes.initialize_reactive {
-            pending.insert(cell, BTreeSet::new());
+            self.schedule.pending.entry(cell).or_default();
+            self.programs
+                .get_mut(&cell)
+                .expect("initialized Program")
+                .status = ProgramStatus::Queued;
         }
-        self.enqueue(changes.values, &mut pending);
-        let deadline = Deadline::start();
-        let mut remaining = MAX_WAVE_RUNS;
-        while !pending.is_empty() && remaining > 0 && !deadline.expired() {
-            let next = pending
-                .keys()
-                .copied()
-                .find(|cell| !self.has_pending_upstream(*cell, &pending))
-                .expect("committed reactive metadata is acyclic");
-            let causes = pending.remove(&next).expect("selected scheduled Program");
-            remaining -= 1;
-            if let Ok((_, changes)) = self.run_once(next, causes.into_iter().collect()) {
-                self.enqueue(changes.values, &mut pending);
+        self.enqueue(changes.values);
+    }
+
+    fn schedule_wave(&mut self, changes: WorkflowChanges) {
+        self.enqueue_changes(changes);
+        self.advance_schedule(MAX_WAVE_RUNS, None);
+    }
+
+    pub fn queued_programs(&self) -> usize {
+        self.schedule.pending.len()
+    }
+
+    pub fn pause_schedule(&mut self) {
+        self.schedule.paused = true;
+    }
+
+    pub fn resume_schedule(&mut self) {
+        self.schedule.paused = false;
+    }
+
+    /// Discard one queued run. Its result and dependency subscriptions remain available.
+    pub fn cancel_queued(&mut self, cell: Cell) -> Result<bool> {
+        self.check_cell(cell)?;
+        self.events.clear();
+        if let Some(task) = self.schedule.pending.remove(&cell) {
+            self.record_cancelled(cell, task);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn run_schedule_wave(
+        &mut self,
+        max_attempts: usize,
+        cancellation: &CancellationToken,
+    ) -> ScheduleWave {
+        self.events.clear();
+        self.advance_schedule(max_attempts, Some(cancellation))
+    }
+
+    /// Drain up to 512 waves. An exhausted drain leaves its queue intact.
+    pub fn drain_schedule(&mut self, cancellation: &CancellationToken) -> ScheduleWave {
+        let mut attempts: usize = 0;
+        for _ in 0..MAX_DRAIN_WAVES {
+            let wave = self.run_schedule_wave(MAX_WAVE_RUNS, cancellation);
+            attempts = attempts.saturating_add(wave.attempts);
+            if wave.state != ScheduleState::BudgetExhausted {
+                return ScheduleWave { attempts, ..wave };
             }
         }
-        if !pending.is_empty() {
-            for (cell, triggers) in pending {
-                let error = Error::new(
-                    ErrorKind::ResourceLimit,
-                    "reactive execution wave exceeded its budget",
-                );
-                let program = self.programs.get_mut(&cell).expect("scheduled Program");
-                program.status = ProgramStatus::Failed;
-                program.error = Some(error.clone());
-                let triggers: Vec<_> = triggers.into_iter().collect();
-                program.triggers.clone_from(&triggers);
-                self.events.push(RunEvent {
-                    program: cell,
-                    triggers,
-                    changed: false,
-                    error: Some(error),
-                });
-            }
+        ScheduleWave {
+            state: ScheduleState::BudgetExhausted,
+            attempts,
+            remaining: self.queued_programs(),
         }
     }
 
-    fn has_pending_upstream(&self, cell: Cell, pending: &BTreeMap<Cell, BTreeSet<Cell>>) -> bool {
-        let mut stack = vec![cell];
-        let mut visited = BTreeSet::from([cell]);
-        while let Some(upstream) = stack.pop() {
-            if let Some(program) = self
-                .programs
-                .get(&upstream)
-                .filter(|p| p.mode == ProgramMode::Reactive)
+    fn record_cancelled(&mut self, cell: Cell, task: Queued) {
+        let program = self.programs.get_mut(&cell).expect("cancelled Program");
+        program.status = ProgramStatus::Cancelled;
+        program.error = None;
+        let triggers: Vec<_> = task.causes.into_iter().collect();
+        program.triggers.clone_from(&triggers);
+        self.events.push(RunEvent {
+            program: cell,
+            triggers,
+            changed: false,
+            error: None,
+            cancelled: true,
+        });
+    }
+
+    pub(super) fn advance_schedule(
+        &mut self,
+        max_attempts: usize,
+        cancellation: Option<&CancellationToken>,
+    ) -> ScheduleWave {
+        let deadline = Deadline::after_ms(WAVE_TARGET_MS);
+        let mut attempts = 0;
+        let cancelled = || cancellation.is_some_and(CancellationToken::is_cancelled);
+        let state = loop {
+            if self.schedule.pending.is_empty() {
+                break ScheduleState::Drained;
+            }
+            if cancelled() {
+                break ScheduleState::Cancelled;
+            }
+            if self.schedule.paused {
+                break ScheduleState::Paused;
+            }
+            if attempts >= max_attempts.min(MAX_WAVE_RUNS) || (attempts != 0 && deadline.expired())
             {
-                for dependency in &program.reads {
-                    if pending.contains_key(dependency) {
-                        return true;
-                    }
-                    if visited.insert(*dependency) {
-                        stack.push(*dependency);
-                    }
+                break ScheduleState::BudgetExhausted;
+            }
+            let mut first_ready = None;
+            let candidate = self.schedule.pending.iter().find_map(|(&cell, task)| {
+                if self
+                    .queued_upstream(&self.programs[&cell].reads, cell)
+                    .is_some()
+                {
+                    return None;
+                }
+                first_ready.get_or_insert(cell);
+                task.waiting_on
+                    .iter()
+                    .all(|dependency| !self.schedule.pending.contains_key(dependency))
+                    .then_some(cell)
+            });
+            let next = candidate
+                .or(first_ready)
+                .expect("committed automatic graph is acyclic");
+            let mut task = self
+                .schedule
+                .pending
+                .remove(&next)
+                .expect("selected scheduled Program");
+            self.programs
+                .get_mut(&next)
+                .expect("scheduled Program")
+                .status = ProgramStatus::Running;
+            attempts += 1;
+            let attempt = self
+                .evaluate_with_cancellation(next, None, cancellation)
+                .expect("scheduled Program");
+            if cancelled()
+                || attempt
+                    .result
+                    .as_ref()
+                    .is_err_and(|e| e.kind == ErrorKind::Cancelled)
+            {
+                self.record_cancelled(next, task);
+                break ScheduleState::Cancelled;
+            }
+            // A newly read source may still be dirty even though the old graph
+            // said this Program was ready. Retry after that queued source settles.
+            // If speculative waits form a cycle, one committed-ready task is
+            // allowed to complete under the normal graph cycle check.
+            if candidate.is_some() {
+                if let Some(upstream) = self.queued_upstream(&attempt.reads, next) {
+                    task.waiting_on.insert(upstream);
+                    self.schedule.pending.insert(next, task);
+                    self.programs
+                        .get_mut(&next)
+                        .expect("deferred Program")
+                        .status = ProgramStatus::Queued;
+                    continue;
                 }
             }
+            if let Ok((_, changes)) =
+                self.finish_run(next, task.causes.into_iter().collect(), attempt)
+            {
+                self.enqueue_changes(changes);
+            }
+        };
+        ScheduleWave {
+            state,
+            attempts,
+            remaining: self.queued_programs(),
         }
-        false
+    }
+
+    fn queued_upstream(&self, reads: &BTreeSet<Cell>, owner: Cell) -> Option<Cell> {
+        let mut stack: Vec<_> = reads.iter().copied().collect();
+        let mut visited = BTreeSet::from([owner]);
+        while let Some(cell) = stack.pop() {
+            if !visited.insert(cell) {
+                continue;
+            }
+            if self.schedule.pending.contains_key(&cell) {
+                return Some(cell);
+            }
+            if let Some(program) = self
+                .programs
+                .get(&cell)
+                .filter(|p| p.mode == ProgramMode::Reactive)
+            {
+                stack.extend(program.reads.iter().copied());
+            }
+        }
+        None
     }
 }
 
@@ -457,4 +696,46 @@ fn coordinate_path(route: Vec<Cell>) -> String {
         .map(|c| format!("({}, {})", c.x(), c.y()))
         .collect::<Vec<_>>()
         .join(" → ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CancelOnInput(CancellationToken);
+
+    impl WorkflowEffects for CancelOnInput {
+        fn input(&self) -> Value {
+            self.0.cancel();
+            Value::Null
+        }
+
+        fn wait(&self, _: Cell) -> Result<Value> {
+            unreachable!("test does not wait")
+        }
+
+        fn http(&self, _: &str, _: Option<&str>) -> Result<Value> {
+            unreachable!("test does not call HTTP")
+        }
+    }
+
+    #[test]
+    fn evaluator_cancels_in_flight_without_committing_staged_edits() {
+        let mut book = Workbook::default();
+        let owner = book.cell(1, 1).unwrap();
+        let target = book.cell(2, 1).unwrap();
+        book.create_program(
+            owner,
+            "grid.cell(2,1).set(99); try { workflow.input(); return 1 } catch(e) { return 2 }",
+        )
+        .unwrap();
+        let token = CancellationToken::default();
+        let effects = CancelOnInput(token.clone());
+        let attempt = book
+            .evaluate_with_cancellation(owner, Some(&effects), Some(&token))
+            .unwrap();
+        assert_eq!(attempt.result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(attempt.edits.contains_key(&target));
+        assert_eq!(book.get(target).unwrap(), Value::Null);
+    }
 }

@@ -1,7 +1,9 @@
 //! Run with cargo run --locked --release --example core_benchmark.
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use lattice::{persistence, Document, ProgramMode, Value, Workbook};
+    use lattice::{
+        persistence, CancellationToken, Document, ProgramMode, ScheduleState, Value, Workbook,
+    };
     use std::{hint::black_box, time::Instant};
 
     fn measure<T>(label: &str, f: impl FnOnce() -> T) -> T {
@@ -48,24 +50,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(chain.get(chain.cell(201, 1)?)?, 201.into());
     assert_eq!(chain.run_events().len(), 200);
 
-    let mut fan = Workbook::default();
-    let input = fan.cell(1, 1)?;
-    fan.set(input, 0.into())?;
-    for x in 2..=301 {
-        let cell = fan.cell(x, 1)?;
-        fan.create_program(cell, "return grid.cell(1,1).get() + 1")?;
-        fan.set_program_mode(cell, ProgramMode::Reactive)?;
+    let token = CancellationToken::default();
+    for count in [300, 10_000] {
+        let mut fan = Workbook::default();
+        let input = fan.cell(1, 1)?;
+        fan.set(input, 0.into())?;
+        for x in 2..=count + 1 {
+            let cell = fan.cell(x, 1)?;
+            fan.create_program(cell, "return grid.cell(1,1).get() + 1")?;
+            fan.set_program_mode(cell, ProgramMode::Reactive)?;
+        }
+        measure(
+            &format!("{count} Programs: enqueue and first bounded wave"),
+            || fan.set(input, 1.into()),
+        )?;
+        let remaining = fan.queued_programs();
+        assert!(remaining > 0);
+        assert!(fan.run_events().iter().all(|event| event.error.is_none()));
+        println!("After first wave: {remaining} Programs remain queued");
+        let resumed = measure(&format!("{count} Programs: finish remaining waves"), || {
+            fan.drain_schedule(&token)
+        });
+        assert_eq!(resumed.state, ScheduleState::Drained);
+        assert_eq!(resumed.attempts, remaining);
+        assert_eq!(fan.get(fan.cell(count + 1, 1)?)?, 2.into());
     }
-    measure("300 affected Programs (256-run budget)", || {
-        fan.set(input, 1.into())
-    })?;
-    let failures = fan
-        .run_events()
-        .iter()
-        .filter(|event| event.error.is_some())
-        .count();
-    assert_eq!(failures, 44);
-    println!("Programs stopped by the wave budget: {failures}");
 
     let mut frequent = Workbook::default();
     let input = frequent.cell(1, 1)?;

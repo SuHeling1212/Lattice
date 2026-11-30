@@ -220,3 +220,42 @@ fn interrupted_sqlite_writer_fixture() {
     // Skip destructors and leave the database in the middle of a write.
     std::process::exit(73);
 }
+
+#[test]
+fn saving_a_pending_wave_preserves_the_prior_file() {
+    use lattice::{CancellationToken, ScheduleState};
+
+    let fixture = Fixture::new();
+    let file = fixture.file();
+    let mut document = Document::default();
+    let id = document.create_sheet("Inputs").unwrap();
+    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    let input = grid.cell(1, 1).unwrap();
+    let output = grid.cell(2, 1).unwrap();
+    grid.set(input, 1.into()).unwrap();
+    grid.create_program(output, "return grid.cell(1,1).get()")
+        .unwrap();
+    grid.set_program_mode(output, ProgramMode::Reactive)
+        .unwrap();
+    persistence::save(&file, &document).unwrap();
+
+    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    grid.set_many_deferred([(input, 2.into())]).unwrap();
+    assert!(persistence::save(&file, &document)
+        .unwrap_err()
+        .to_string()
+        .contains("queued programs"));
+    let old = persistence::load(&file).unwrap();
+    let old = &old.sheet(id).unwrap().grid;
+    assert_eq!(old.get(old.cell(2, 1).unwrap()).unwrap(), 1.into());
+
+    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    assert_eq!(
+        grid.drain_schedule(&CancellationToken::default()).state,
+        ScheduleState::Drained
+    );
+    persistence::save(&file, &document).unwrap();
+    let new = persistence::load(&file).unwrap();
+    let new = &new.sheet(id).unwrap().grid;
+    assert_eq!(new.get(new.cell(2, 1).unwrap()).unwrap(), 2.into());
+}
