@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut document = Document::default();
     let id = document.create_sheet("Benchmark data")?;
-    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    let grid = document.grid_mut();
     measure("1,000,000 empty reads", || {
         for x in 1..=1_000_000 {
             assert_eq!(
@@ -97,8 +97,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             persistence::save(&file, &document)
         })?;
         let reopened = measure("SQLite load of 50,000 cells", || persistence::load(&file))?;
-        let grid = &reopened.sheet(id).unwrap().grid;
-        assert_eq!(grid.get(grid.cell(50_000, 1)?)?, 50_000.into());
+        let grid = reopened.grid();
+        assert_eq!(grid.get(grid.cell_on(id, 50_000, 1)?)?, 50_000.into());
         println!(
             "SQLite file size: {} bytes",
             std::fs::metadata(&file)?.len()

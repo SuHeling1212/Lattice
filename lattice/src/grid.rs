@@ -21,11 +21,16 @@ static NEXT_WORKBOOK: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cell {
     workbook: u64,
+    sheet: u32,
     y: u32,
     x: u32,
 }
 
 impl Cell {
+    pub fn sheet(self) -> u32 {
+        self.sheet
+    }
+
     pub fn x(self) -> u32 {
         self.x
     }
@@ -42,9 +47,9 @@ impl Cell {
                 .ok_or_else(invalid_coordinate)
         };
         Ok(Self {
-            workbook: self.workbook,
             x: shift(self.x, dx)?,
             y: shift(self.y, dy)?,
+            ..self
         })
     }
 }
@@ -109,6 +114,7 @@ impl Range {
 
     fn contains(self, cell: Cell) -> bool {
         cell.workbook == self.start.workbook
+            && cell.sheet == self.start.sheet
             && (self.start.x..=self.end.x).contains(&cell.x)
             && (self.start.y..=self.end.y).contains(&cell.y)
     }
@@ -297,10 +303,15 @@ impl Selection {
         }
         let mut cells = self.cells();
         let first = cells.next()?;
-        let (left, right, bottom) = cells
-            .fold((first.x, first.x, first.y), |(left, right, _), cell| {
-                (left.min(cell.x), right.max(cell.x), cell.y)
-            });
+        let (mut left, mut right, mut bottom) = (first.x, first.x, first.y);
+        for cell in cells {
+            if cell.sheet != first.sheet || cell.workbook != first.workbook {
+                return None;
+            }
+            left = left.min(cell.x);
+            right = right.max(cell.x);
+            bottom = cell.y;
+        }
         Some(Range::new(
             Cell { x: left, ..first },
             Cell {
@@ -449,7 +460,10 @@ pub(crate) struct CellColors {
 impl CellColors {
     fn validate(&self) -> Result<()> {
         if self.font_size.is_some_and(|size| !(8..=72).contains(&size)) {
-            return Err(Error::new(ErrorKind::TypeError, "font size must be between 8 and 72"));
+            return Err(Error::new(
+                ErrorKind::TypeError,
+                "font size must be between 8 and 72",
+            ));
         }
         for color in [self.background.as_deref(), self.foreground.as_deref()]
             .into_iter()
@@ -472,6 +486,8 @@ impl CellColors {
 #[derive(Clone)]
 pub struct Workbook {
     id: u64,
+    pub(crate) sheets: BTreeSet<u32>,
+    pub(crate) scope: u32,
     values: BTreeMap<Cell, Value>,
     colors: BTreeMap<Cell, CellColors>,
     programs: BTreeMap<Cell, Program>,
@@ -484,6 +500,8 @@ impl Default for Workbook {
     fn default() -> Self {
         Self {
             id: NEXT_WORKBOOK.fetch_add(1, Ordering::Relaxed),
+            sheets: BTreeSet::from([1]),
+            scope: 1,
             values: BTreeMap::new(),
             colors: BTreeMap::new(),
             programs: BTreeMap::new(),
@@ -496,18 +514,149 @@ impl Default for Workbook {
 
 impl Workbook {
     pub fn cell(&self, x: u32, y: u32) -> Result<Cell> {
-        if x == 0 || y == 0 {
+        self.cell_on(self.scope, x, y)
+    }
+
+    pub fn cell_on(&self, sheet: u32, x: u32, y: u32) -> Result<Cell> {
+        let cell = self.address(sheet, x, y)?;
+        self.check_cell(cell)?;
+        Ok(cell)
+    }
+
+    fn address(&self, sheet: u32, x: u32, y: u32) -> Result<Cell> {
+        if sheet == 0 || x == 0 || y == 0 {
             return Err(invalid_coordinate());
         }
         Ok(Cell {
             workbook: self.id,
+            sheet,
             x,
             y,
         })
     }
 
     pub fn range(&self, x1: u32, y1: u32, x2: u32, y2: u32) -> Result<Range> {
-        Ok(Range::new(self.cell(x1, y1)?, self.cell(x2, y2)?))
+        self.range_on(self.scope, x1, y1, x2, y2)
+    }
+
+    pub fn range_on(&self, sheet: u32, x1: u32, y1: u32, x2: u32, y2: u32) -> Result<Range> {
+        Ok(Range::new(
+            self.cell_on(sheet, x1, y1)?,
+            self.cell_on(sheet, x2, y2)?,
+        ))
+    }
+
+    pub(crate) fn remove_sheet(&mut self, sheet: u32) {
+        self.events.clear();
+        let changed = self
+            .watchers
+            .keys()
+            .filter(|cell| cell.sheet == sheet)
+            .copied()
+            .collect();
+        let programs: Vec<_> = self
+            .programs
+            .keys()
+            .filter(|cell| cell.sheet == sheet)
+            .copied()
+            .collect();
+        for cell in programs {
+            self.unwatch(cell);
+            self.programs.remove(&cell);
+        }
+        self.schedule.remove_sheet(sheet);
+        self.values.retain(|cell, _| cell.sheet != sheet);
+        self.colors.retain(|cell, _| cell.sheet != sheet);
+        self.sheets.remove(&sheet);
+        self.schedule(changed);
+    }
+
+    pub(crate) fn copy_sheet(&mut self, source: u32, destination: u32) -> Result<()> {
+        let values: Vec<_> = self
+            .values
+            .iter()
+            .filter(|(cell, _)| cell.sheet == source)
+            .map(|(cell, value)| {
+                (
+                    Cell {
+                        sheet: destination,
+                        ..*cell
+                    },
+                    value.clone(),
+                )
+            })
+            .collect();
+        let colors: Vec<_> = self
+            .colors
+            .iter()
+            .filter(|(cell, _)| cell.sheet == source)
+            .map(|(cell, style)| {
+                (
+                    Cell {
+                        sheet: destination,
+                        ..*cell
+                    },
+                    style.clone(),
+                )
+            })
+            .collect();
+        let programs = self
+            .programs
+            .iter()
+            .filter(|(cell, _)| cell.sheet == source)
+            .map(|(cell, old)| {
+                let cell = Cell {
+                    sheet: destination,
+                    ..*cell
+                };
+                let mut program = Program::new(cell, &old.source)?;
+                program.mode = old.mode;
+                Ok((cell, program))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.events.clear();
+        self.values.extend(values);
+        self.colors.extend(colors);
+        self.initialize_copies(programs);
+        Ok(())
+    }
+
+    pub(crate) fn move_values(&mut self, range: Range, destination: Cell) -> Result<()> {
+        self.check_cell(destination)?;
+        self.check_cell(range.start)?;
+        let mut moves = Vec::new();
+        for source in range.selection()?.cells() {
+            let target = destination.offset(
+                i64::from(source.x - range.start.x),
+                i64::from(source.y - range.start.y),
+            )?;
+            self.check_writable(source)?;
+            self.check_writable(target)?;
+            moves.push((
+                source,
+                target,
+                self.get_ref(source).clone(),
+                self.colors.get(&source).cloned(),
+            ));
+        }
+        self.events.clear();
+        let mut values = BTreeMap::new();
+        for (source, _, _, _) in &moves {
+            values.insert(*source, Value::Null);
+        }
+        for (_, target, value, _) in &moves {
+            values.insert(*target, value.clone());
+        }
+        if values.len() > MAX_SELECTION {
+            return Err(selection_limit());
+        }
+        for (source, _, _, _) in &moves {
+            self.store_cell_colors(*source, CellColors::default());
+        }
+        for (_, target, _, style) in moves {
+            self.store_cell_colors(target, style.unwrap_or_default());
+        }
+        self.set_many(values)
     }
 
     pub(crate) fn cell_colors(&self, cell: Cell) -> Option<&CellColors> {
@@ -522,7 +671,8 @@ impl Workbook {
     }
 
     fn store_cell_colors(&mut self, cell: Cell, colors: CellColors) {
-        if colors.background.is_none() && colors.foreground.is_none() && colors.font_size.is_none() {
+        if colors.background.is_none() && colors.foreground.is_none() && colors.font_size.is_none()
+        {
             self.colors.remove(&cell);
         } else {
             self.colors.insert(cell, colors);
@@ -666,6 +816,12 @@ impl Workbook {
             return Err(Error::new(
                 ErrorKind::InvalidCoordinate,
                 "cell belongs to a different workbook",
+            ));
+        }
+        if !self.sheets.contains(&cell.sheet) {
+            return Err(Error::new(
+                ErrorKind::InvalidCoordinate,
+                format!("worksheet {} does not exist", cell.sheet),
             ));
         }
         Ok(())

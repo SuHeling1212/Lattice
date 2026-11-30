@@ -12,6 +12,31 @@ use std::collections::{BTreeMap, BTreeSet};
 type Point = [u32; 2];
 
 #[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredRef {
+    Local(Point),
+    Across([u32; 3]),
+}
+
+impl StoredRef {
+    fn capture(cell: Cell, sheet: u32) -> Self {
+        if cell.sheet() == sheet {
+            Self::Local(point(cell))
+        } else {
+            Self::Across([cell.sheet(), cell.x(), cell.y()])
+        }
+    }
+
+    fn resolve(self, grid: &Workbook, sheet: u32) -> Result<Cell> {
+        let [sheet, x, y] = match self {
+            Self::Local([x, y]) => [sheet, x, y],
+            Self::Across(address) => address,
+        };
+        grid.address(sheet, x, y)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct SheetSnapshot {
     cells: Vec<CellRecord>,
 }
@@ -38,17 +63,17 @@ struct StoredProgram {
     result: Option<StoredValue>,
     status: ProgramStatus,
     selection: Vec<StoredTarget>,
-    reads: Vec<Point>,
-    retry_reads: Vec<Point>,
+    reads: Vec<StoredRef>,
+    retry_reads: Vec<StoredRef>,
     error: Option<Error>,
-    triggers: Vec<Point>,
+    triggers: Vec<StoredRef>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 enum StoredTarget {
-    Cell(Point),
-    Rectangle(Point, Point),
+    Cell(StoredRef),
+    Rectangle(StoredRef, StoredRef),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,7 +162,7 @@ impl StoredValue {
 }
 
 impl SheetSnapshot {
-    pub(crate) fn capture(grid: &Workbook) -> Result<Self> {
+    pub(crate) fn capture(grid: &Workbook, sheet: u32) -> Result<Self> {
         if grid.queued_programs() != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidProgramState,
@@ -145,17 +170,23 @@ impl SheetSnapshot {
             ));
         }
         let mut cells = Vec::new();
-        for (cell, value) in grid.occupied_cells() {
+        for (cell, value) in grid
+            .occupied_cells()
+            .filter(|(cell, _)| cell.sheet() == sheet)
+        {
             let content = if let Some(program) = grid.programs.get(&cell) {
                 program.check_inactive()?;
                 let selection = program
                     .selection
                     .objects()
                     .map(|target| match target {
-                        Target::Cell(cell) => StoredTarget::Cell(point(cell)),
+                        Target::Cell(cell) => StoredTarget::Cell(StoredRef::capture(cell, sheet)),
                         Target::Rectangle(range) => {
                             let (a, b) = range.corners();
-                            StoredTarget::Rectangle(point(a), point(b))
+                            StoredTarget::Rectangle(
+                                StoredRef::capture(a, sheet),
+                                StoredRef::capture(b, sheet),
+                            )
                         }
                     })
                     .collect();
@@ -168,10 +199,25 @@ impl SheetSnapshot {
                         .transpose()?,
                     status: program.status,
                     selection,
-                    reads: program.reads.iter().copied().map(point).collect(),
-                    retry_reads: program.retry_reads.iter().copied().map(point).collect(),
+                    reads: program
+                        .reads
+                        .iter()
+                        .copied()
+                        .map(|cell| StoredRef::capture(cell, sheet))
+                        .collect(),
+                    retry_reads: program
+                        .retry_reads
+                        .iter()
+                        .copied()
+                        .map(|cell| StoredRef::capture(cell, sheet))
+                        .collect(),
                     error: program.error.clone(),
-                    triggers: program.triggers.iter().copied().map(point).collect(),
+                    triggers: program
+                        .triggers
+                        .iter()
+                        .copied()
+                        .map(|cell| StoredRef::capture(cell, sheet))
+                        .collect(),
                 }))
             } else if value == &Value::Null {
                 Content::Empty
@@ -187,11 +233,10 @@ impl SheetSnapshot {
         Ok(Self { cells })
     }
 
-    pub(crate) fn restore(self) -> Result<Workbook> {
-        let mut grid = Workbook::default();
+    pub(crate) fn restore_into(self, grid: &mut Workbook, sheet: u32) -> Result<()> {
         let mut seen = BTreeSet::new();
         for record in self.cells {
-            let cell = grid.cell(record.at[0], record.at[1])?;
+            let cell = grid.cell_on(sheet, record.at[0], record.at[1])?;
             if !seen.insert(cell) {
                 return Err(invalid("duplicate stored cell"));
             }
@@ -202,12 +247,16 @@ impl SheetSnapshot {
                 Content::Empty => {}
                 Content::Value(value) => grid.insert(cell, value.restore(0)?),
                 Content::Program(stored) => {
-                    let program = stored.restore(&grid, cell)?;
+                    let program = stored.restore(grid, cell)?;
                     grid.programs.insert(cell, program);
                 }
             }
         }
 
+        Ok(())
+    }
+
+    pub(crate) fn finish_restore(grid: &mut Workbook) -> Result<()> {
         let programs: Vec<_> = grid.programs.keys().copied().collect();
         for &cell in &programs {
             grid.watch(cell);
@@ -257,7 +306,7 @@ impl SheetSnapshot {
                 "stored automatic dependency cycle",
             ));
         }
-        Ok(grid)
+        Ok(())
     }
 }
 
@@ -271,7 +320,7 @@ impl StoredProgram {
         {
             return Err(invalid("invalid stored Program state"));
         }
-        let resolve = |[x, y]: Point| grid.cell(x, y);
+        let resolve = |address: StoredRef| address.resolve(grid, cell.sheet());
         let mut program = Program::new(cell, &self.source)?;
         program.mode = self.mode;
         program.status = self.status;
@@ -286,8 +335,12 @@ impl StoredProgram {
                 .into_iter()
                 .map(|target| match target {
                     StoredTarget::Cell(at) => resolve(at).map(Target::Cell),
-                    StoredTarget::Rectangle([x1, y1], [x2, y2]) => {
-                        grid.range(x1, y1, x2, y2).map(Target::Rectangle)
+                    StoredTarget::Rectangle(a, b) => {
+                        let (a, b) = (resolve(a)?, resolve(b)?);
+                        if a.sheet() != b.sheet() {
+                            return Err(invalid("stored rectangle spans multiple sheets"));
+                        }
+                        Ok(Target::Rectangle(super::Range::new(a, b)))
                     }
                 })
                 .collect::<Result<_>>()?,

@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use lattice::{persistence, Document, ErrorKind, ProgramMode, ProgramStatus, Value};
+use lattice::{persistence, Document, ProgramMode, ProgramStatus, Value};
 use std::{
     fs,
     path::PathBuf,
@@ -34,9 +34,9 @@ impl Drop for Fixture {
 fn sqlite_restores_two_sheets_exact_values_and_dependency_state() {
     let fixture = Fixture::new();
     let mut document = Document::default();
-    let inputs = document.create_sheet("读数").unwrap();
+    document.create_sheet("读数").unwrap();
     let notes = document.create_sheet("说明").unwrap();
-    let grid = &mut document.sheet_mut(inputs).unwrap().grid;
+    let grid = document.grid_mut();
     let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(|x| grid.cell(x, 1).unwrap());
     grid.set_many([(a, 10.into()), (b, 20.into())]).unwrap();
     grid.create_program(c, "return math.sum(grid.select({[1,1],[2,1]}).values())")
@@ -55,26 +55,25 @@ fn sqlite_restores_two_sheets_exact_values_and_dependency_state() {
     assert!(format["error"].is_null(), "{format}");
     assert_eq!(grid.run(e).unwrap(), 18.into());
     assert_eq!(grid.get(f).unwrap().to_string(), "30/7");
-    let other = &mut document.sheet_mut(notes).unwrap().grid;
-    assert_eq!(other.get(a).unwrap_err().kind, ErrorKind::InvalidCoordinate);
+    let other = document.grid_mut();
+    assert_eq!(other.get(a).unwrap(), 10.into());
     other
-        .set(other.cell(1, 1).unwrap(), Value::Text("样本".into()))
+        .set(
+            other.cell_on(notes, 1, 1).unwrap(),
+            Value::Text("样本".into()),
+        )
         .unwrap();
 
     persistence::save(fixture.file(), &document).unwrap();
     drop(document);
     let mut reopened = persistence::load(fixture.file()).unwrap();
     assert_eq!(reopened.sheet(notes).unwrap().name(), "说明");
+    let note_cell = reopened.grid().cell_on(notes, 1, 1).unwrap();
     assert_eq!(
-        reopened
-            .sheet(notes)
-            .unwrap()
-            .grid
-            .get(reopened.sheet(notes).unwrap().grid.cell(1, 1).unwrap())
-            .unwrap(),
+        reopened.grid().get(note_cell).unwrap(),
         Value::Text("样本".into())
     );
-    let grid = &mut reopened.sheet_mut(inputs).unwrap().grid;
+    let grid = reopened.grid_mut();
     let [a, b, c, d, e, f] = [1, 2, 3, 4, 5, 6].map(|x| grid.cell(x, 1).unwrap());
     assert!(grid.run_events().is_empty());
     assert_eq!(
@@ -105,13 +104,13 @@ fn failed_write_rolls_back_and_unknown_database_is_preserved() {
     let fixture = Fixture::new();
     let file = fixture.file();
     let mut document = Document::default();
-    let first = document.create_sheet("First").unwrap();
+    document.create_sheet("First").unwrap();
     let second = document.create_sheet("Second").unwrap();
     persistence::save(&file, &document).unwrap();
-    let grid = &mut document.sheet_mut(first).unwrap().grid;
+    let grid = document.grid_mut();
     grid.set(grid.cell(1, 1).unwrap(), 42.into()).unwrap();
-    let grid = &mut document.sheet_mut(second).unwrap().grid;
-    let p = grid.cell(1, 1).unwrap();
+    let grid = document.grid_mut();
+    let p = grid.cell_on(second, 1, 1).unwrap();
     grid.create_program(p, "return grid.self()").unwrap();
     grid.run(p).unwrap();
     assert!(persistence::save(&file, &document)
@@ -119,7 +118,7 @@ fn failed_write_rolls_back_and_unknown_database_is_preserved() {
         .to_string()
         .contains("grid handle"));
     let reopened = persistence::load(&file).unwrap();
-    let grid = &reopened.sheet(first).unwrap().grid;
+    let grid = reopened.grid();
     assert_eq!(grid.get(grid.cell(1, 1).unwrap()).unwrap(), Value::Null);
 
     let unrelated = fixture.0.join("other.sqlite");
@@ -189,8 +188,8 @@ fn sqlite_recovers_an_interrupted_transaction_on_open() {
     let fixture = Fixture::new();
     let file = fixture.file();
     let mut document = Document::default();
-    let id = document.create_sheet("Committed").unwrap();
-    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    document.create_sheet("Committed").unwrap();
+    let grid = document.grid_mut();
     let cell = grid.cell(1, 1).unwrap();
     grid.set(cell, 42.into()).unwrap();
     persistence::save(&file, &document).unwrap();
@@ -202,7 +201,7 @@ fn sqlite_recovers_an_interrupted_transaction_on_open() {
     assert_eq!(status.code(), Some(73));
     assert!(file.with_extension("lattice-journal").exists());
     let reopened = persistence::load(&file).unwrap();
-    let grid = &reopened.sheet(id).unwrap().grid;
+    let grid = reopened.grid();
     assert_eq!(grid.get(grid.cell(1, 1).unwrap()).unwrap(), 42.into());
     assert!(!file.with_extension("lattice-journal").exists());
 }
@@ -228,8 +227,8 @@ fn saving_a_pending_wave_preserves_the_prior_file() {
     let fixture = Fixture::new();
     let file = fixture.file();
     let mut document = Document::default();
-    let id = document.create_sheet("Inputs").unwrap();
-    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    document.create_sheet("Inputs").unwrap();
+    let grid = document.grid_mut();
     let input = grid.cell(1, 1).unwrap();
     let output = grid.cell(2, 1).unwrap();
     grid.set(input, 1.into()).unwrap();
@@ -239,23 +238,23 @@ fn saving_a_pending_wave_preserves_the_prior_file() {
         .unwrap();
     persistence::save(&file, &document).unwrap();
 
-    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    let grid = document.grid_mut();
     grid.set_many_deferred([(input, 2.into())]).unwrap();
     assert!(persistence::save(&file, &document)
         .unwrap_err()
         .to_string()
         .contains("queued programs"));
     let old = persistence::load(&file).unwrap();
-    let old = &old.sheet(id).unwrap().grid;
+    let old = old.grid();
     assert_eq!(old.get(old.cell(2, 1).unwrap()).unwrap(), 1.into());
 
-    let grid = &mut document.sheet_mut(id).unwrap().grid;
+    let grid = document.grid_mut();
     assert_eq!(
         grid.drain_schedule(&CancellationToken::default()).state,
         ScheduleState::Drained
     );
     persistence::save(&file, &document).unwrap();
     let new = persistence::load(&file).unwrap();
-    let new = &new.sheet(id).unwrap().grid;
+    let new = new.grid();
     assert_eq!(new.get(new.cell(2, 1).unwrap()).unwrap(), 2.into());
 }

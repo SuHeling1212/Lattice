@@ -21,7 +21,11 @@ pub(super) fn namespace(
         ("workflow", "input", []) => Ok(execution.effects.map_or(Value::Null, |host| host.input())),
         ("workflow", "wait", [Value::Cell(cell)]) => execution.effects()?.wait(*cell),
         ("workflow", "wait", [x, y]) => {
-            let cell = execution.workbook.cell(coordinate(x)?, coordinate(y)?)?;
+            let cell = execution.workbook.cell_on(
+                execution.owner.sheet(),
+                coordinate(x)?,
+                coordinate(y)?,
+            )?;
             execution.effects()?.wait(cell)
         }
         ("workflow", "httpGet", [Value::Text(url)]) => execution.effects()?.http(url, None),
@@ -29,13 +33,34 @@ pub(super) fn namespace(
             execution.effects()?.http(url, Some(body))
         }
         ("workflow", "json", [Value::Text(text), Value::Array(path)]) => json_lookup(text, path),
-        ("grid", "cell", [x, y]) => Ok(Value::Cell(
-            execution.workbook.cell(coordinate(x)?, coordinate(y)?)?,
-        )),
+        ("grid", "cell", [x, y]) => Ok(Value::Cell(execution.workbook.cell_on(
+            execution.owner.sheet(),
+            coordinate(x)?,
+            coordinate(y)?,
+        )?)),
+        ("grid", "cell", [x, y, sheet]) => Ok(Value::Cell(execution.workbook.cell_on(
+            coordinate(sheet)?,
+            coordinate(x)?,
+            coordinate(y)?,
+        )?)),
+        ("grid", "sheetId", []) => Ok(Value::from(i64::from(execution.owner.sheet()))),
         ("grid", "range", [x1, y1, x2, y2]) => Ok(Value::Selection(
             execution
                 .workbook
-                .range(
+                .range_on(
+                    execution.owner.sheet(),
+                    coordinate(x1)?,
+                    coordinate(y1)?,
+                    coordinate(x2)?,
+                    coordinate(y2)?,
+                )?
+                .selection()?,
+        )),
+        ("grid", "range", [x1, y1, x2, y2, sheet]) => Ok(Value::Selection(
+            execution
+                .workbook
+                .range_on(
+                    coordinate(sheet)?,
                     coordinate(x1)?,
                     coordinate(y1)?,
                     coordinate(x2)?,
@@ -94,13 +119,17 @@ pub(super) fn namespace(
             let mut sorted = items.to_vec();
             if sorted.iter().all(|item| matches!(item, Value::Number(_))) {
                 sorted.sort_by(|a, b| match (a, b) {
-                    (Value::Number(a), Value::Number(b)) => a.cmp(b), _ => unreachable!(),
+                    (Value::Number(a), Value::Number(b)) => a.cmp(b),
+                    _ => unreachable!(),
                 });
             } else if sorted.iter().all(|item| matches!(item, Value::Text(_))) {
                 sorted.sort_by(|a, b| match (a, b) {
-                    (Value::Text(a), Value::Text(b)) => a.cmp(b), _ => unreachable!(),
+                    (Value::Text(a), Value::Text(b)) => a.cmp(b),
+                    _ => unreachable!(),
                 });
-            } else { return Err(type_error("sort requires numbers only or text only")); }
+            } else {
+                return Err(type_error("sort requires numbers only or text only"));
+            }
             array(sorted)
         }
         ("math", "pow", [base, exponent]) => power(number(base)?, number(exponent)?),
@@ -175,16 +204,26 @@ fn cell_method(
         ("get", []) => execution.get(cell),
         ("fontSize", []) => {
             execution.workbook.check_cell(cell)?;
-            Ok(execution.cell_colors(cell).and_then(|style| style.font_size)
+            Ok(execution
+                .cell_colors(cell)
+                .and_then(|style| style.font_size)
                 .map_or(Value::Null, |size| Value::from(i64::from(size))))
         }
         ("setFontSize", [value]) => {
             let size = match value {
                 Value::Null => None,
-                Value::Number(number) if number.is_integer() => Some(number.to_integer().to_u8()
-                    .filter(|size| (8..=72).contains(size))
-                    .ok_or_else(|| type_error("expected a font size from 8 to 72"))?),
-                _ => return Err(type_error("expected an integer font size from 8 to 72 or null")),
+                Value::Number(number) if number.is_integer() => Some(
+                    number
+                        .to_integer()
+                        .to_u8()
+                        .filter(|size| (8..=72).contains(size))
+                        .ok_or_else(|| type_error("expected a font size from 8 to 72"))?,
+                ),
+                _ => {
+                    return Err(type_error(
+                        "expected an integer font size from 8 to 72 or null",
+                    ))
+                }
             };
             execution.set_font_size(cell, size)?;
             Ok(Value::Null)
@@ -230,6 +269,7 @@ fn cell_method(
             execution.set_cell_mode(cell, mode)?;
             Ok(Value::Null)
         }
+        ("sheetId", []) => Ok(Value::from(i64::from(cell.sheet()))),
         ("x", []) => Ok(Value::from(i64::from(cell.x()))),
         ("y", []) => Ok(Value::from(i64::from(cell.y()))),
         ("type", []) => Ok(Value::Text(execution.cell_type(cell)?.into())),
@@ -379,7 +419,7 @@ fn selector_method(execution: &mut Execution<'_>, name: &str, args: &[Value]) ->
             execution.selection = execution.selection.offset(offset(dx)?, offset(dy)?)?
         }
         ("select" | "add" | "remove", args) => {
-            let target = select_objects(execution.workbook, args)?;
+            let target = select_objects(execution.workbook, execution.owner.sheet(), args)?;
             execution.selection = match name {
                 "select" => target,
                 "add" => execution.selection.union(&target)?,
@@ -391,15 +431,18 @@ fn selector_method(execution: &mut Execution<'_>, name: &str, args: &[Value]) ->
     Ok(Value::Null)
 }
 
-fn select_objects(book: &Workbook, args: &[Value]) -> Result<Selection> {
+fn select_objects(book: &Workbook, sheet: u32, args: &[Value]) -> Result<Selection> {
     // Keep the numeric overloads for existing Programs.
     if args.iter().all(|value| matches!(value, Value::Number(_))) {
         return match args {
-            [x, y] => Ok(Selection::single(
-                book.cell(coordinate(x)?, coordinate(y)?)?,
-            )),
+            [x, y] => Ok(Selection::single(book.cell_on(
+                sheet,
+                coordinate(x)?,
+                coordinate(y)?,
+            )?)),
             [x1, y1, x2, y2] => book
-                .range(
+                .range_on(
+                    sheet,
                     coordinate(x1)?,
                     coordinate(y1)?,
                     coordinate(x2)?,
@@ -415,7 +458,7 @@ fn select_objects(book: &Workbook, args: &[Value]) -> Result<Selection> {
     let mut targets = Vec::new();
     for value in args {
         match value {
-            Value::Array(_) => targets.push(Target::Cell(point(book, value)?)),
+            Value::Array(_) => targets.push(Target::Cell(point(book, sheet, value)?)),
             Value::Cell(cell) => {
                 book.check_cell(*cell)?;
                 targets.push(Target::Cell(*cell));
@@ -445,10 +488,10 @@ fn select_objects(book: &Workbook, args: &[Value]) -> Result<Selection> {
     Selection::from_objects(targets)
 }
 
-pub(super) fn point(book: &Workbook, value: &Value) -> Result<Cell> {
+pub(super) fn point(book: &Workbook, sheet: u32, value: &Value) -> Result<Cell> {
     if let Value::Array(items) = value {
         if let [x, y] = items.as_ref() {
-            return book.cell(coordinate(x)?, coordinate(y)?);
+            return book.cell_on(sheet, coordinate(x)?, coordinate(y)?);
         }
     }
     Err(type_error("expected a coordinate pair [x, y]"))

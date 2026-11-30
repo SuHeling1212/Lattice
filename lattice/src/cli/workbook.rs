@@ -28,11 +28,8 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         [command, file, sheet, x, y, extra @ ..] => {
             let mut document = persistence::load(file)?;
-            let sheet = document
-                .sheet_mut(sheet.parse()?)
-                .ok_or("unknown sheet ID")?;
-            let grid = &mut sheet.grid;
-            let cell = grid.cell(x.parse()?, y.parse()?)?;
+            let grid = document.grid_mut();
+            let cell = grid.cell_on(sheet.parse()?, x.parse()?, y.parse()?)?;
             let output = match (command.as_str(), extra) {
                 ("get", []) => {
                     println!("{}", grid.get(cell)?);

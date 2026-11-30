@@ -1,11 +1,11 @@
-use crate::{Error, ErrorKind, Result, Workbook};
+use crate::{Cell, Error, ErrorKind, Range, Result, Workbook};
 use std::collections::BTreeMap;
 
 pub type SheetId = u32;
 
+#[derive(Clone)]
 pub struct Sheet {
     name: String,
-    pub grid: Workbook,
 }
 
 impl Sheet {
@@ -14,20 +14,34 @@ impl Sheet {
     }
 }
 
-/// A file-level workbook. Each sheet owns an independent calculation graph.
-#[derive(Default)]
+/// A workbook with stable sheet IDs and one graph for the entire document.
 pub struct Document {
-    pub(crate) sheets: BTreeMap<SheetId, Sheet>,
+    pub(crate) grid: Workbook,
+    sheets: BTreeMap<SheetId, Sheet>,
+    order: Vec<SheetId>,
+    pub(crate) high_water: SheetId,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        let mut grid = Workbook::default();
+        grid.sheets.clear();
+        Self {
+            grid,
+            sheets: BTreeMap::new(),
+            order: Vec::new(),
+            high_water: 0,
+        }
+    }
 }
 
 impl Document {
     pub fn create_sheet(&mut self, name: impl Into<String>) -> Result<SheetId> {
         let id = self
-            .sheets
-            .last_key_value()
-            .map_or(Some(1), |(id, _)| id.checked_add(1))
+            .high_water
+            .checked_add(1)
             .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "sheet IDs exhausted"))?;
-        self.insert_sheet(id, name.into(), Workbook::default())?;
+        self.insert_sheet(id, name.into())?;
         Ok(id)
     }
 
@@ -35,19 +49,92 @@ impl Document {
         self.sheets.get(&id)
     }
 
-    pub fn sheet_mut(&mut self, id: SheetId) -> Option<&mut Sheet> {
-        self.sheets.get_mut(&id)
-    }
-
     pub fn sheets(&self) -> impl Iterator<Item = (SheetId, &Sheet)> {
-        self.sheets.iter().map(|(&id, sheet)| (id, sheet))
+        self.order.iter().map(|id| (*id, &self.sheets[id]))
     }
 
-    pub(crate) fn insert_sheet(&mut self, id: SheetId, name: String, grid: Workbook) -> Result<()> {
-        if id == 0 || name.trim().is_empty() || name.len() > 256 || self.sheets.contains_key(&id) {
-            return Err(Error::new(ErrorKind::TypeError, "invalid sheet ID or name"));
-        }
-        self.sheets.insert(id, Sheet { name, grid });
+    pub fn grid(&self) -> &Workbook {
+        &self.grid
+    }
+
+    pub fn grid_mut(&mut self) -> &mut Workbook {
+        &mut self.grid
+    }
+
+    pub fn rename_sheet(&mut self, id: SheetId, name: impl Into<String>) -> Result<()> {
+        let name = name.into();
+        Self::validate_name(&name)?;
+        self.sheets.get_mut(&id).ok_or_else(Self::missing)?.name = name;
         Ok(())
+    }
+
+    pub fn move_sheet(&mut self, id: SheetId, index: usize) -> Result<()> {
+        let old = self
+            .order
+            .iter()
+            .position(|item| *item == id)
+            .ok_or_else(Self::missing)?;
+        if index >= self.order.len() {
+            return Err(Error::new(
+                ErrorKind::InvalidCoordinate,
+                "sheet index is out of bounds",
+            ));
+        }
+        self.order.remove(old);
+        self.order.insert(index, id);
+        Ok(())
+    }
+
+    pub fn delete_sheet(&mut self, id: SheetId) -> Result<()> {
+        self.sheets.remove(&id).ok_or_else(Self::missing)?;
+        self.order.retain(|item| *item != id);
+        self.grid.remove_sheet(id);
+        if self.grid.scope == id {
+            self.grid.scope = self.order.first().copied().unwrap_or(1);
+        }
+        Ok(())
+    }
+
+    pub fn copy_sheet(&mut self, source: SheetId, name: impl Into<String>) -> Result<SheetId> {
+        self.sheet(source).ok_or_else(Self::missing)?;
+        let id = self.create_sheet(name)?;
+        if let Err(error) = self.grid.copy_sheet(source, id) {
+            self.delete_sheet(id)?;
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    pub fn move_values(&mut self, range: Range, destination: Cell) -> Result<()> {
+        self.grid.move_values(range, destination)
+    }
+
+    pub(crate) fn insert_sheet(&mut self, id: SheetId, name: String) -> Result<()> {
+        Self::validate_name(&name)?;
+        if id == 0 || self.sheets.contains_key(&id) {
+            return Err(Error::new(
+                ErrorKind::TypeError,
+                "invalid or duplicate sheet ID",
+            ));
+        }
+        if self.sheets.is_empty() {
+            self.grid.scope = id;
+        }
+        self.sheets.insert(id, Sheet { name });
+        self.grid.sheets.insert(id);
+        self.order.push(id);
+        self.high_water = self.high_water.max(id);
+        Ok(())
+    }
+
+    fn validate_name(name: &str) -> Result<()> {
+        if name.trim().is_empty() || name.len() > 256 {
+            return Err(Error::new(ErrorKind::TypeError, "invalid worksheet name"));
+        }
+        Ok(())
+    }
+
+    fn missing() -> Error {
+        Error::new(ErrorKind::InvalidCoordinate, "worksheet does not exist")
     }
 }

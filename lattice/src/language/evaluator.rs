@@ -213,8 +213,13 @@ impl Evaluator<'_, '_> {
             ExprKind::Rectangle(start, end) => {
                 let start = self.eval(start)?;
                 let end = self.eval(end)?;
-                let start = builtins::point(self.execution.workbook, &start)?;
-                let end = builtins::point(self.execution.workbook, &end)?;
+                let start = builtins::point(
+                    self.execution.workbook,
+                    self.execution.owner.sheet(),
+                    &start,
+                )?;
+                let end =
+                    builtins::point(self.execution.workbook, self.execution.owner.sheet(), &end)?;
                 let range = crate::Range::new(start, end);
                 range.selection()?;
                 Ok(Value::Range(range))

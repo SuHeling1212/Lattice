@@ -82,6 +82,10 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    pub(super) fn remove_sheet(&mut self, sheet: u32) {
+        self.pending.retain(|cell, _| cell.sheet() != sheet);
+    }
+
     pub(super) fn is_queued(&self, cell: Cell) -> bool {
         self.pending.contains_key(&cell)
     }
@@ -438,7 +442,7 @@ impl Workbook {
         }
     }
 
-    fn unwatch(&mut self, cell: Cell) {
+    pub(super) fn unwatch(&mut self, cell: Cell) {
         let program = &self.programs[&cell];
         for dependency in program.reads.union(&program.retry_reads) {
             if let Some(watchers) = self.watchers.get_mut(dependency) {
@@ -486,6 +490,17 @@ impl Workbook {
             values: changed,
             ..WorkflowChanges::default()
         });
+    }
+
+    pub(super) fn initialize_copies(&mut self, programs: Vec<(Cell, super::Program)>) {
+        let mut changes = WorkflowChanges::default();
+        for (cell, program) in programs {
+            if program.mode == ProgramMode::Reactive {
+                changes.initialize_reactive.push(cell);
+            }
+            self.programs.insert(cell, program);
+        }
+        self.schedule_wave(changes);
     }
 
     fn enqueue_changes(&mut self, changes: WorkflowChanges) {
@@ -693,7 +708,7 @@ pub(super) fn record_read(reads: &mut BTreeSet<Cell>, cell: Cell) -> Result<()> 
 fn coordinate_path(route: Vec<Cell>) -> String {
     route
         .into_iter()
-        .map(|c| format!("({}, {})", c.x(), c.y()))
+        .map(|c| format!("sheet {} ({}, {})", c.sheet(), c.x(), c.y()))
         .collect::<Vec<_>>()
         .join(" → ")
 }

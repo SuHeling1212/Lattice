@@ -63,3 +63,7 @@ For a calculation without typing code, select an empty result cell, choose **Hom
 A program can consume another program's last successful result with `grid.cell(x, y).get()`. Choose **Reactive** in the inspector to rerun when a cell read by the program changes. A manual program can write ordinary cells with `set()` or `clear()`. When the program fails, its pending writes are discarded.
 
 The inspector shows the program's current mode, last successful result, target selection, recorded reads, and downstream dependents.
+
+### Worksheet references
+
+Use `grid.cell(x, y, sheetId)` or `grid.range(x1, y1, x2, y2, sheetId)` to reference a worksheet by its stable ID. Omit the last argument to use the Program's own worksheet. `grid.sheetId()` returns the running Program's sheet ID, and `cell.sheetId()` returns a cell's sheet ID.
