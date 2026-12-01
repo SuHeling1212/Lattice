@@ -733,6 +733,37 @@ impl Workbook {
         self.colors.get(&cell)
     }
 
+    pub(crate) fn row_font_size(&self, row: u32) -> Option<u8> {
+        let first = self.address(self.scope, 1, row).ok()?;
+        let last = Cell {
+            x: u32::MAX,
+            ..first
+        };
+        self.colors
+            .range(first..=last)
+            .filter_map(|(_, style)| style.font_size)
+            .max()
+    }
+
+    pub(crate) fn set_font_sizes(&mut self, selection: &Selection, size: Option<u8>) -> Result<()> {
+        CellColors {
+            font_size: size,
+            ..CellColors::default()
+        }
+        .validate()?;
+        for cell in selection.cells() {
+            self.check_cell(cell)?;
+        }
+        for cell in selection.cells() {
+            let mut style = self.cell_colors(cell).cloned().unwrap_or_default();
+            if style.font_size != size {
+                style.font_size = size;
+                self.store_cell_colors(cell, style);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_cell_colors(&mut self, cell: Cell, colors: CellColors) -> Result<()> {
         self.check_cell(cell)?;
         colors.validate()?;

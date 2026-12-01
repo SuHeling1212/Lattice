@@ -26,6 +26,7 @@ type RibbonTab = "home" | "program" | "view" | "file";
 type RangeFunction = "sum" | "average";
 const HINT_DELAY = 600;
 const DEFAULT_SOURCE = "return 0";
+const FONT_SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
 const INITIAL_CELL: Point = [7, 3];
 const INITIAL_VIEW: View = { origin: [1, 1], width: 12, height: 22 };
 const NUMERIC = /^[+-]?\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+(?:\.\d+)?)?$/;
@@ -90,7 +91,8 @@ function App() {
   const [sheets, setSheets] = useState([1]);
   const [sheetId, setSheetId] = useState(1);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [rename, setRename] = useState<string | null>(null);
+  const [rename, setRename] = useState<{ id: number; name: string } | null>(null);
+  const [fontDraft, setFontDraft] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const browserSavedRevision = useRef<number | undefined>(undefined);
   const [inspectorWidth, setInspectorWidth] = useState(320);
@@ -142,6 +144,8 @@ function App() {
   const code = drafts[key] ?? source;
   const changed = code !== source;
   const enabled = ready && !busy;
+  const fontSize = current?.colors?.font_size ?? 13;
+  const canFormat = enabled && !!current && !picking;
   const historyEnabled = enabled && !programEditor && !picking && !snapshot?.data.history_locked;
   const canUndo = historyEnabled && !!snapshot?.data.can_undo;
   const canRedo = historyEnabled && !!snapshot?.data.can_redo;
@@ -190,7 +194,7 @@ function App() {
   }
 
   useEffect(() => {
-    dispatch({ action: "initialize", selected: INITIAL_CELL, ...INITIAL_VIEW }).then(data => {
+    dispatch({ action: "initialize", sheet_name: defaultSheetName(1), selected: INITIAL_CELL, ...INITIAL_VIEW }).then(data => {
       if (data.error || !data.selected) throw new Error(data.error ? errorText(data.error) : tr("初始化响应不完整", "Incomplete initialization response"));
       setSnapshot({ point: INITIAL_CELL, data });
       readSheetMetadata(data);
@@ -257,6 +261,7 @@ function App() {
   useEffect(() => {
     setCellInput(current?.input ?? "");
   }, [key, current?.input]);
+  useEffect(() => setFontDraft(null), [key, areas]);
 
   const onViewport = useCallback((width: number, height: number) => {
     setView(old => old.width === width && old.height === height ? old : ({
@@ -281,7 +286,7 @@ function App() {
     });
   }, []);
 
-  async function perform(actions: Action[], target = selected) {
+  async function perform(actions: Action[], target = selected, targetSheet = sheetId) {
     if (!ready || mutating.current) return false;
     mutating.current = true;
     setBusy(true);
@@ -289,7 +294,7 @@ function App() {
     try {
       for (const action of actions) {
         if (action.action === "run") report(tr(`正在运行程序 ${coordinateText(target)}…`, `Running program ${coordinateText(target)}…`));
-        const data = await dispatch({ ...action, ...showPoint(view, target), selected: target }, sheetId);
+        const data = await dispatch({ ...action, ...showPoint(view, target), selected: target }, targetSheet);
         if (data.selected) setSnapshot({ point: target, data });
         readSheetMetadata(data);
         if (data.sheet_id !== undefined && (data.sheet_id !== sheetId || action.action === "new_workbook" || action.action === "import_workbook")) {
@@ -340,6 +345,10 @@ function App() {
         else if (action.action === "clear_program") report(tr(`已移除 ${coordinateText(target)} 的程序，可输入数值或文本`, `Program removed from ${coordinateText(target)}. You can now enter a number or text.`));
         else if (action.action === "change_kind") report(tr(`已将 ${coordinateText(target)} 改为${TYPE_LABEL[data.selected.kind]}`, `Changed ${coordinateText(target)} to ${TYPE_LABEL[data.selected.kind]}`));
         else if (action.action === "set_colors") report(tr(`已更新 ${coordinateText(target)} 的颜色`, `Updated colors for ${coordinateText(target)}`));
+        else if (action.action === "set_font_size") report(action.size === null
+          ? tr("已恢复默认字号", "Default font size restored")
+          : tr(`字号已设为 ${action.size} px`, `Font size set to ${action.size} px`));
+        else if (action.action === "rename_sheet") report(tr(`工作表已重命名为「${action.name}」`, `Worksheet renamed to “${action.name}”`));
         else if (action.action === "set_mode") report(action.reactive ? tr("已切换到自动运行", "Switched to auto run") : tr("已切换到手动运行", "Switched to manual run"));
         else if (action.action === "create") report(tr(`已创建程序 ${coordinateText(target)}`, `Created program ${coordinateText(target)}`));
         else if (action.action === "update") report(tr("已保存源码", "Source saved"));
@@ -360,9 +369,7 @@ function App() {
   function readSheetMetadata(data: Snapshot) {
     if (!data.sheets) return;
     setSheets(data.sheets.map(sheet => sheet.id));
-    setSheetNames(Object.fromEntries(data.sheets
-      .filter(sheet => sheet.name !== `Sheet ${sheet.id}`)
-      .map(sheet => [sheet.id, sheet.name])));
+    setSheetNames(Object.fromEntries(data.sheets.map(sheet => [sheet.id, sheet.name])));
   }
 
   function resetDocumentView() {
@@ -385,6 +392,7 @@ function App() {
     setPicking(null);
     setEdit(null);
     setProgramEditor(false);
+    setRename(null);
   }
 
   function switchSheet(id: number) {
@@ -395,6 +403,45 @@ function App() {
 
   function addSheet() {
     void perform([{ action: "create_sheet", name: defaultSheetName(Math.max(...sheets, 0) + 1) }]);
+  }
+
+  function startRename(id = sheetId) {
+    setRename({ id, name: sheetName(id) });
+  }
+
+  async function renameSheet(event: FormEvent) {
+    event.preventDefault();
+    const name = rename?.name.trim();
+    if (!rename || !name || !enabled) return;
+    if (new TextEncoder().encode(name).length > 256) {
+      report(tr("工作表名称不能超过 256 字节", "Worksheet names must fit in 256 bytes"), true);
+      return;
+    }
+    if (await perform([{ action: "rename_sheet", name }], selected, rename.id)) setRename(null);
+  }
+
+  function setFontSize(size: number | null) {
+    if (!canFormat) return;
+    setFontDraft(null);
+    if (areas.some(area => {
+      const [left, top, right, bottom] = bounds(area);
+      return (right - left + 1) * (bottom - top + 1) > 100_000;
+    })) {
+      report(tr("请选中不超过 100,000 个单元格的范围", "Select a range of up to 100,000 cells"), true);
+      return;
+    }
+    void perform([{ action: "set_font_size", size, areas: areas.map(bounds) }]);
+  }
+
+  function commitFontSize() {
+    if (fontDraft === null) return;
+    setFontDraft(null);
+    const size = Number(fontDraft.trim());
+    if (!/^\d+$/.test(fontDraft.trim()) || size < 8 || size > 72) {
+      report(tr("字号须为 8–72 的整数", "Enter a whole font size from 8 to 72"), true);
+      return;
+    }
+    setFontSize(size);
   }
 
   function removeSheet() {
@@ -520,11 +567,13 @@ function App() {
     }));
   }
 
-  function setRowHeight(row: number, height: number) {
-    setRowHeights(previous => ({
-      ...previous,
-      [sheetId]: { ...previous[sheetId], [row]: height },
-    }));
+  function setRowHeight(row: number, height?: number) {
+    setRowHeights(previous => {
+      const sizes = { ...previous[sheetId] };
+      if (height === undefined) delete sizes[row];
+      else sizes[row] = height;
+      return { ...previous, [sheetId]: sizes };
+    });
   }
 
   function editPoint(point: Point) {
@@ -698,7 +747,7 @@ function App() {
     { title: tr("保存工作簿", "Save workbook"), category: tr("文件", "File"), keywords: "save SQLite lattice", run: () => workbookFile("save"), disabled: !enabled },
     { title: tr("工作簿另存为", "Save workbook as"), category: tr("文件", "File"), keywords: "save as SQLite lattice", run: () => workbookFile("save_as"), disabled: !enabled },
     { title: tr("新建工作表", "New worksheet"), category: tr("文件", "File"), keywords: "sheet tab", run: addSheet, disabled: !enabled },
-    { title: tr("重命名工作表", "Rename worksheet"), category: tr("文件", "File"), keywords: "sheet rename", run: () => setRename(sheetName(sheetId)), disabled: !enabled },
+    { title: tr("重命名工作表", "Rename worksheet"), category: tr("文件", "File"), keywords: "sheet rename", run: () => { setProgramEditor(false); startRename(); }, disabled: !enabled },
     { title: tr("删除当前工作表", "Delete current worksheet"), category: tr("文件", "File"), keywords: "sheet delete", run: () => setConfirmDelete(true), disabled: !enabled || sheets.length < 2 },
     { title: tr("复制工作表", "Duplicate worksheet"), category: tr("文件", "File"), keywords: "sheet copy clone", run: () => perform([{action:"copy_sheet",name:tr(`${sheetName(sheetId)} 副本`,`${sheetName(sheetId)} copy`)}]), disabled: !enabled },
     { title: tr("工作表向前移动", "Move worksheet left"), category: tr("文件", "File"), keywords: "sheet order", run: () => perform([{action:"move_sheet",index:sheets.indexOf(sheetId)-1}]), disabled: !enabled || sheets.indexOf(sheetId) <= 0 },
@@ -824,12 +873,32 @@ function App() {
             onClick={() => editPoint(selected)}>{tr("编辑单元格", "Edit cell")}</ToolbarButton>
           <CellColorMenu colors={current?.colors} disabled={!enabled || !current || !!picking}
             onSelect={changeColor}/>
-          <label className="font-size-control"><TextFontSize16Regular aria-hidden="true"/>{tr("字号", "Font size")}
-            <Select size="small" aria-label={tr("字体大小", "Font size")} value={String(current?.colors?.font_size ?? 13)} disabled={!enabled || !current || !!picking}
-              onChange={(_, data) => void perform([{ action: "set_colors", colors: { background: null, foreground: null, ...current?.colors, font_size: Number(data.value) === 13 ? null : Number(data.value) } }])}>
-              {Array.from({ length: 65 }, (_, index) => index + 8).map(size => <option key={size} value={size}>{size}</option>)}
-            </Select>
-          </label>
+          <div className="font-size-control" role="group" aria-label={tr("字号", "Font size")}>
+            <TextFontSize16Regular aria-hidden="true"/>
+            <Input size="small" inputMode="numeric" aria-label={tr("字体大小", "Font size")}
+              title={tr("字号（8–72 px）", "Font size (8–72 px)")} value={fontDraft ?? String(fontSize)} disabled={!canFormat}
+              onFocus={event => event.currentTarget.select()}
+              onChange={(_, data) => setFontDraft(data.value)} onBlur={commitFontSize}
+              onKeyDown={event => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                  event.stopPropagation();
+                  setFontDraft(null);
+                }
+              }}/>
+            <Menu>
+              <MenuTrigger disableButtonEnhancement>
+                <Button size="small" appearance="subtle" icon={<ChevronDown16Regular/>} disabled={!canFormat}
+                  aria-label={tr("选择字号", "Choose font size")}/>
+              </MenuTrigger>
+              <MenuPopover className="font-size-menu"><MenuList>
+                <MenuItem onClick={() => setFontSize(null)}>{tr("默认（13 px）", "Default (13 px)")}</MenuItem>
+                {FONT_SIZES.map(size => <MenuItem key={size} onClick={() => setFontSize(size)}>{size}</MenuItem>)}
+              </MenuList></MenuPopover>
+            </Menu>
+          </div>
           <Select size="small" aria-label={tr("修改当前单元格类型", "Change current cell type")} value={current?.kind ?? "empty"}
             disabled={!enabled || !current || active || !!picking}
             onChange={(_, data) => {
@@ -916,20 +985,31 @@ function App() {
     <div className="body">
       <main className="workspace" aria-label={sheetName(sheetId)}>
         <Grid key={sheetId} {...{ view, selected, areas, dark, zoom, edit, onViewport, onScroll }}
-          cells={snapshot?.data.cells ?? []} onPaste={pasteCells} disabled={!enabled} picking={!!picking} onSelect={choose} onRange={chooseRange} onEdit={editPoint}
+          cells={snapshot?.data.cells ?? []} rowFontSizes={snapshot?.data.row_font_sizes} onPaste={pasteCells} disabled={!enabled} picking={!!picking} onSelect={choose} onRange={chooseRange} onEdit={editPoint}
           columnWidths={columnWidths[sheetId]} onColumnWidth={setColumnWidth} rowHeights={rowHeights[sheetId]} onRowHeight={setRowHeight} onHeader={selectHeader}
           onConfirmRange={finishFunction} onDelete={clearProgram}
           onEnter={text => { if (edit) saveValue(text, "auto", edit.point); setEdit(null); document.getElementById("grid")?.focus(); }} onCancel={cancel}/>
         <div className="sheet-strip">
           <TabList className="sheet-tabs" size="small" selectedValue={sheetId} aria-label={tr("工作表", "Worksheet")}
             onTabSelect={(_, data) => switchSheet(data.value as number)}>
-            {sheets.map(id => <Tab key={id} value={id} title={tr(`工作表 ID ${id}`, `Worksheet ID ${id}`)} disabled={busy}>{sheetName(id)}</Tab>)}
+            {sheets.map(id => <Tab key={id} value={id} title={tr(`工作表 ID ${id}`, `Worksheet ID ${id}`)}
+              disabled={busy} onDoubleClick={() => startRename(id)}>{sheetName(id)}</Tab>)}
           </TabList>
+          {rename && <form className="sheet-rename" onSubmit={renameSheet}>
+            <Input size="small" autoFocus aria-label={tr("工作表名称", "Worksheet name")} value={rename.name}
+              onFocus={event => event.currentTarget.select()}
+              onChange={(_, data) => setRename({ ...rename, name: data.value })}
+              onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setRename(null); } }}/>
+            <Button size="small" appearance="subtle" type="submit" icon={<Checkmark16Regular/>} disabled={!enabled || !rename.name.trim()}
+              aria-label={tr("保存工作表名称", "Save worksheet name")}/>
+            <Button size="small" appearance="subtle" icon={<Dismiss16Regular/>} onClick={() => setRename(null)}
+              aria-label={tr("取消重命名", "Cancel rename")}/>
+          </form>}
           <div className="sheet-actions">
             <Tooltip content={tr("新建工作表", "New worksheet")} relationship="label" showDelay={HINT_DELAY}>
               <Button size="small" appearance="subtle" icon={<Add16Regular/>} disabled={!enabled} onClick={addSheet}/>
             </Tooltip>
-            <Button size="small" appearance="subtle" icon={<Edit16Regular/>} aria-label={tr("重命名工作表", "Rename worksheet")} disabled={!enabled} onClick={() => setRename(sheetName(sheetId))}/>
+            <Button size="small" appearance="subtle" icon={<Edit16Regular/>} aria-label={tr("重命名工作表", "Rename worksheet")} disabled={!enabled} onClick={() => startRename()}/>
             <Tooltip content={sheets.length === 1 ? tr("至少保留一张工作表", "Keep at least one worksheet") : tr("删除当前工作表", "Delete current worksheet")} relationship="description" showDelay={HINT_DELAY}>
               <Button size="small" appearance="subtle" icon={<Delete16Regular/>} aria-label={tr("删除当前工作表", "Delete current worksheet")}
                 disabled={!enabled || sheets.length === 1} onClick={() => setConfirmDelete(true)}/>
@@ -1040,19 +1120,6 @@ function App() {
       try { await perform([{ action: "import_workbook", contents: await file.text() }]); }
       catch (error) { report(String(error),true,true); }
     }}/>
-    <Dialog open={rename !== null} onOpenChange={(_,data) => { if (!data.open) setRename(null); }}>
-      <DialogSurface><form onSubmit={event => {
-        event.preventDefault();
-        if (!rename?.trim()) return;
-        void perform([{action:"rename_sheet",name:rename.trim()}]).then(ok => { if (ok) setRename(null); });
-      }}><DialogBody>
-        <DialogTitle>{tr("重命名工作表", "Rename worksheet")}</DialogTitle>
-        <DialogContent><Input autoFocus value={rename ?? ""} aria-label={tr("工作表名称", "Worksheet name")} onChange={(_,data) => setRename(data.value)}/></DialogContent>
-        <DialogActions><Button onClick={() => setRename(null)}>{tr("取消", "Cancel")}</Button>
-          <Button type="submit" appearance="primary" disabled={!rename?.trim()}>{tr("保存", "Save")}</Button>
-        </DialogActions>
-      </DialogBody></form></DialogSurface>
-    </Dialog>
     <Dialog open={confirmDelete} onOpenChange={(_, data) => setConfirmDelete(data.open)}>
       <DialogSurface><DialogBody>
         <DialogTitle>{tr(`删除${sheetName(sheetId)}？`, `Delete ${sheetName(sheetId)}?`)}</DialogTitle>

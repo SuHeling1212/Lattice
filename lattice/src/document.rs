@@ -219,7 +219,7 @@ impl Document {
         Ok(())
     }
 
-    fn validate_name(name: &str) -> Result<()> {
+    pub(crate) fn validate_name(name: &str) -> Result<()> {
         if name.trim().is_empty() || name.len() > 256 {
             return Err(Error::new(ErrorKind::TypeError, "invalid worksheet name"));
         }

@@ -12,6 +12,78 @@ fn send(doc: &mut Document, sheet: u32, action: Value) -> Value {
 }
 
 #[test]
+fn worksheet_names_round_trip_verbatim_even_when_they_match_the_old_default() {
+    let mut doc = Document::default();
+    let start = send(
+        &mut doc,
+        1,
+        json!({"action":"initialize","sheet_name":"工作表 1"}),
+    );
+    assert_eq!(start["sheets"][0]["name"], "工作表 1");
+    let renamed = send(
+        &mut doc,
+        1,
+        json!({"action":"rename_sheet","name":"Sheet 1"}),
+    );
+    assert_eq!(renamed["sheets"][0]["name"], "Sheet 1");
+    assert_eq!(renamed["sheets"][0]["id"], 1);
+    let exported = send(&mut doc, 1, json!({"action":"export_workbook"}));
+    let reopened = send(
+        &mut doc,
+        1,
+        json!({"action":"import_workbook","contents":exported["contents"]}),
+    );
+    assert_eq!(reopened["sheets"][0]["name"], "Sheet 1");
+}
+
+#[test]
+fn font_sizes_apply_atomically_to_a_range_and_preserve_colors() {
+    let mut doc = Document::default();
+    send(
+        &mut doc,
+        1,
+        json!({"action":"new_workbook","name":"Inputs"}),
+    );
+    send(
+        &mut doc,
+        1,
+        json!({"action":"set_colors","colors":{"background":"#123456"}}),
+    );
+
+    let batch = send(
+        &mut doc,
+        1,
+        json!({"action":"set_font_size","size":48,"areas":[[2,1,1,1]]}),
+    );
+    assert!(batch["error"].is_null(), "{batch}");
+    assert_eq!(batch["row_font_sizes"]["1"], 48);
+    assert_eq!(batch["selected"]["colors"]["background"], "#123456");
+    assert_eq!(batch["cells"][1]["colors"]["font_size"], 48);
+
+    let invalid = send(
+        &mut doc,
+        1,
+        json!({"action":"set_font_size","size":73,"areas":[[1,1,2,1]]}),
+    );
+    assert!(!invalid["error"].is_null());
+    assert_eq!(invalid["selected"]["colors"]["font_size"], 48);
+    let undo = send(&mut doc, 1, json!({"action":"undo"}));
+    assert!(undo["row_font_sizes"]["1"].is_null());
+    assert_eq!(undo["selected"]["colors"]["background"], "#123456");
+    let redo = send(&mut doc, 1, json!({"action":"redo"}));
+    assert_eq!(redo["row_font_sizes"]["1"], 48);
+
+    let reset = send(
+        &mut doc,
+        1,
+        json!({"action":"set_font_size","size":null,"areas":[[1,1,2,1]]}),
+    );
+    assert!(reset["row_font_sizes"]["1"].is_null());
+    assert_eq!(reset["selected"]["colors"]["background"], "#123456");
+    assert_eq!(reset["cells"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn undo_and_redo_restore_a_batch_and_its_cross_sheet_result() {
     let mut doc = Document::default();
     send(

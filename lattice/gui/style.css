@@ -98,6 +98,9 @@ body { margin: 0 }
   white-space: nowrap;
 }
 .font-size-control { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; white-space: nowrap }
+.font-size-control .fui-Input { width: 44px }
+.font-size-control input { text-align: center; padding-inline: 3px }
+.font-size-menu { max-height: min(340px, 55vh); overflow-y: auto }
 .symbol { font: 17px/1 "Segoe UI", system-ui, sans-serif }
 .formula { padding: 4px 10px; background: var(--surface) }
 .value-form { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0 }
@@ -275,6 +278,9 @@ body { margin: 0 }
 .sheet-strip { display: flex; flex: none; align-items: center; gap: 4px; border-top: 1px solid var(--line); background: var(--subtle) }
 .sheet-strip .sheet-tabs { min-width: 0; overflow-x: auto; padding-inline: 4px }
 .sheet-tabs > * { flex: none }
+.sheet-rename { display: flex; align-items: center; min-width: 0; gap: 2px }
+.sheet-rename .fui-Input { width: clamp(70px, 18vw, 180px); min-width: 0 }
+.sheet-rename .fui-Button { flex: none }
 .sheet-actions { display: flex; align-items: center; gap: 4px }
 .panel-resize { position: absolute; z-index: 5; touch-action: none }
 .panel-resize[aria-orientation="vertical"] { inset: 0 auto 0 -6px; width: 12px; cursor: col-resize }

@@ -178,7 +178,7 @@ return amount * workflow.wait(7, 9)
             }
         }
         match (cell, &request.action) {
-            (_, gui::Action::Initialize) => request.action = gui::Action::Inspect,
+            (_, gui::Action::Initialize { .. }) => request.action = gui::Action::Inspect,
             (Some(cell), gui::Action::Run)
                 if state.book.grid().program_mode(cell) == Ok(ProgramMode::Manual) =>
             {

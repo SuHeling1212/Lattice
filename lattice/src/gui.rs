@@ -1,7 +1,7 @@
-use crate::grid::{input_value, snapshot::SheetSnapshot, CellColors, InputKind};
+use crate::grid::{input_value, snapshot::SheetSnapshot, CellColors, InputKind, Target};
 use crate::{
-    CancellationToken, Cell, Document, Error, ErrorKind, ProgramMode, ProgramStatus, Result, Value,
-    Workbook,
+    CancellationToken, Cell, Document, Error, ErrorKind, ProgramMode, ProgramStatus, Result,
+    Selection, Value, Workbook,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
@@ -28,31 +28,69 @@ struct Bridge {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum Action {
-    Initialize,
+    Initialize {
+        sheet_name: Option<String>,
+    },
     Inspect,
-    NewWorkbook { name: String },
-    CreateSheet { name: String },
-    RenameSheet { name: String },
+    NewWorkbook {
+        name: String,
+    },
+    CreateSheet {
+        name: String,
+    },
+    RenameSheet {
+        name: String,
+    },
     DeleteSheet,
-    CopySheet { name: String },
-    MoveSheet { index: usize },
+    CopySheet {
+        name: String,
+    },
+    MoveSheet {
+        index: usize,
+    },
     ExportWorkbook,
-    ImportWorkbook { contents: String },
+    ImportWorkbook {
+        contents: String,
+    },
     Undo,
     Redo,
     ScheduleWave,
-    SetSchedulePaused { paused: bool },
+    SetSchedulePaused {
+        paused: bool,
+    },
     CancelRun,
-    PrintSheet { areas: Vec<[u32; 4]> },
-    Set { kind: InputKind, text: String },
-    SetMany { edits: Vec<ValueEdit> },
-    ChangeKind { kind: InputKind },
-    SetColors { colors: CellColors },
-    Create { source: String },
-    Update { source: String },
+    PrintSheet {
+        areas: Vec<[u32; 4]>,
+    },
+    Set {
+        kind: InputKind,
+        text: String,
+    },
+    SetMany {
+        edits: Vec<ValueEdit>,
+    },
+    ChangeKind {
+        kind: InputKind,
+    },
+    SetColors {
+        colors: CellColors,
+    },
+    SetFontSize {
+        size: Option<u8>,
+        #[serde(default)]
+        areas: Vec<[u32; 4]>,
+    },
+    Create {
+        source: String,
+    },
+    Update {
+        source: String,
+    },
     Run,
     ClearProgram,
-    SetMode { reactive: bool },
+    SetMode {
+        reactive: bool,
+    },
 }
 
 impl Action {
@@ -68,6 +106,7 @@ impl Action {
                 | Self::SetMany { .. }
                 | Self::ChangeKind { .. }
                 | Self::SetColors { .. }
+                | Self::SetFontSize { .. }
                 | Self::Create { .. }
                 | Self::Update { .. }
                 | Self::Run
@@ -218,11 +257,16 @@ pub(crate) fn process_document(document: &mut Document, mut request: Request) ->
     let mut mutation = true;
     let mut exported = None;
     let result = match &request.action {
-        Action::Initialize if first.is_none() => demo().map(|grid| {
-            *document = Document::from_single(grid, "Sheet 1".into());
-            sheet = document.grid().scope;
-        }),
-        Action::Initialize | Action::Inspect | Action::PrintSheet { .. } => {
+        Action::Initialize { sheet_name } if first.is_none() => {
+            let name = sheet_name.as_deref().unwrap_or("Sheet 1");
+            Document::validate_name(name)
+                .and_then(|()| demo())
+                .map(|grid| {
+                    *document = Document::from_single(grid, name.into());
+                    sheet = document.grid().scope;
+                })
+        }
+        Action::Initialize { .. } | Action::Inspect | Action::PrintSheet { .. } => {
             mutation = false;
             Ok(())
         }
@@ -377,7 +421,7 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     if !request.valid_view() {
         return invalid_view();
     }
-    if matches!(request.action, Action::Initialize) {
+    if matches!(request.action, Action::Initialize { .. }) {
         match demo() {
             Ok(demo) => *book = demo,
             Err(error) => return json!({ "error": describe_error(&error) }),
@@ -388,12 +432,12 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
         Err(error) => return json!({ "error": describe_error(&error) }),
     };
 
-    let include_events = !matches!(request.action, Action::Inspect | Action::Initialize);
+    let include_events = !matches!(request.action, Action::Inspect | Action::Initialize { .. });
     if include_events {
         book.clear_run_events();
     }
     let error = match request.action {
-        Action::Initialize | Action::Inspect => Ok(()),
+        Action::Initialize { .. } | Action::Inspect => Ok(()),
         Action::ScheduleWave => {
             book.run_schedule_wave(256, &CancellationToken::default());
             Ok(())
@@ -435,6 +479,18 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
             prepared.and_then(|writes| book.set_many(writes))
         }
         Action::SetColors { colors } => book.set_cell_colors(selected, colors),
+        Action::SetFontSize { size, areas } => {
+            let selection = if areas.is_empty() {
+                Ok(Selection::single(selected))
+            } else {
+                areas
+                    .into_iter()
+                    .map(|[x1, y1, x2, y2]| book.range(x1, y1, x2, y2).map(Target::Rectangle))
+                    .collect::<Result<Vec<_>>>()
+                    .and_then(Selection::from_objects)
+            };
+            selection.and_then(|selection| book.set_font_sizes(&selection, size))
+        }
         Action::ChangeKind { kind } => book.change_kind(selected, kind),
         Action::ClearProgram => book.clear_program(selected),
         Action::Create { source } => book.create_program(selected, &source),
@@ -451,9 +507,13 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     }
     .err();
     let mut cells = Vec::new();
+    let mut row_font_sizes = std::collections::BTreeMap::new();
     let selection = book.program_selection(selected).ok();
 
     for row in top..=top + (request.height - 1) {
+        if let Some(size) = book.row_font_size(row) {
+            row_font_sizes.insert(row, size);
+        }
         for column in left..=left + (request.width - 1) {
             let cell = book
                 .cell(column, row)
@@ -496,6 +556,7 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
         "queued_programs": book.queued_programs(),
         "schedule_paused": book.schedule_paused(),
         "cells": cells,
+        "row_font_sizes": row_font_sizes,
         "selected": describe_selected(book, selected),
         "error": error.as_ref().map(describe_error)
     })

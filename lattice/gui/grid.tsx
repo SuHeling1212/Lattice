@@ -30,7 +30,8 @@ type Props = {
   disabled: boolean;
   picking: boolean;
   rowHeights?: Record<number, number>;
-  onRowHeight: (row: number, height: number) => void;
+  rowFontSizes?: Record<number, number>;
+  onRowHeight: (row: number, height?: number) => void;
   columnWidths?: Record<number, number>;
   onColumnWidth: (column: number, width: number) => void;
   onHeader: (axis: "row" | "column", index: number, multiple: boolean) => void;
@@ -47,8 +48,8 @@ type Props = {
   edit: { point: Point; text: string } | null;
 };
 
-function axisLayout(origin: number, sizes: Record<number, number> | undefined, zoom: number, limit: number, fallback: number, viewport: number) {
-  const lengths = Array.from({ length: limit }, (_, index) => Math.round((sizes?.[origin + index] ?? fallback) * zoom / 100));
+function axisLayout(origin: number, sizeAt: (index: number) => number, zoom: number, limit: number, viewport: number) {
+  const lengths = Array.from({ length: limit }, (_, index) => Math.round(sizeAt(origin + index) * zoom / 100));
   const stops = [0];
   for (const length of lengths) stops.push(stops[stops.length - 1] + length);
   const end = lengths.findIndex((_, index) => stops[index] >= viewport);
@@ -69,10 +70,12 @@ export function Grid(props: Props) {
   const { onViewport, onScroll } = props;
   const lastTap = useRef<{ point: Point; time: number } | null>(null);
   const [firstColumn, firstRow] = props.view.origin;
+  const rowHeight = (row: number) => props.rowHeights?.[row] ??
+    Math.max(DEFAULT_HEIGHT, Math.ceil((props.rowFontSizes?.[row] ?? 13) * 1.35) + 8);
   const { lengths: widths, stops: starts, count: columnCount } =
-    axisLayout(firstColumn, props.columnWidths, props.zoom, 24, DEFAULT_WIDTH, size.width - HEADER_WIDTH);
+    axisLayout(firstColumn, column => props.columnWidths?.[column] ?? DEFAULT_WIDTH, props.zoom, 24, size.width - HEADER_WIDTH);
   const { lengths: heights, stops: rowStarts, count: rowCount } =
-    axisLayout(firstRow, props.rowHeights, props.zoom, 64, DEFAULT_HEIGHT, size.height - HEADER_HEIGHT);
+    axisLayout(firstRow, rowHeight, props.zoom, 64, size.height - HEADER_HEIGHT);
   const cellWidth = widths[0];
   const cellHeight = heights[0];
   const [fractionX, fractionY] = props.view.offset ?? [0, 0];
@@ -179,7 +182,7 @@ export function Grid(props: Props) {
     height: heights[editRow],
     backgroundColor: editColors?.background ?? undefined,
     color: editColors?.foreground ?? undefined,
-    fontSize: editColors?.font_size ? `${editColors.font_size * props.zoom / 100}px` : undefined,
+    fontSize: `${(editColors?.font_size ?? 13) * props.zoom / 100}px`,
   } : undefined;
   return <div className={`viewport${props.picking ? " picking" : ""}`} ref={host} onKeyDown={keyDown}>
     <canvas ref={canvas} id="grid" tabIndex={0} aria-label={tr("二维工作表，使用方向键移动，按 Enter 编辑", "Worksheet grid. Use arrow keys to move and Enter to edit.")}
@@ -277,7 +280,7 @@ export function Grid(props: Props) {
           <button type="button" aria-label={tr(`第 ${row} 行`, `Row ${row}`)} aria-pressed={pressed} disabled={props.disabled}
             onClick={event => props.onHeader("row", row, event.ctrlKey || event.metaKey)}>{row}</button>
           <HeaderResize axis="row" index={row} zoom={props.zoom} disabled={props.disabled}
-            size={props.rowHeights?.[row] ?? DEFAULT_HEIGHT} onResize={props.onRowHeight}/>
+            size={rowHeight(row)} onReset={() => props.onRowHeight(row)} onResize={props.onRowHeight}/>
         </div>;
       })}
     </div>
@@ -375,18 +378,23 @@ function draw(
         context.stroke();
         context.setLineDash([]);
       }
-      if (cell) {
+      if (cell && (cell.value || program)) {
+        clip(px + 1, py + 1, cw - 1, ch - 1);
         const alignRight = program || cell.kind === "number";
         context.textAlign = alignRight ? "right" : "left";
         context.font = `${heading || program ? "600 " : ""}${Math.round((cell.colors?.font_size ?? 13) * props.zoom / 100)}px ${font}`;
         context.fillStyle = cell.colors?.foreground ?? (program ? colors["blue-strong"] : colors.text);
-        context.fillText(cell.value, px + (alignRight ? cw - 8 : 8), py + ch / 2, cw - (program ? 30 : 16));
+        const valueLeft = px + (program ? 24 : 8);
+        clip(valueLeft, py + 1, px + cw - 8 - valueLeft, ch - 1);
+        context.fillText(cell.value, alignRight ? px + cw - 8 : valueLeft, py + ch / 2);
+        context.restore();
         if (program) {
           context.textAlign = "left";
           context.font = "italic 15px Georgia, serif";
           const glyph = cell.status === "failed" ? "!" : cell.status === "running" ? "▶" : cell.status === "waiting" ? "…" : "ƒ";
           context.fillText(glyph, px + 8, py + ch / 2);
         }
+        context.restore();
       }
       if (selected) {
         context.lineWidth = 2;

@@ -41,14 +41,14 @@ function SheetTables({ sheet, settings }: { sheet: PrintSheet; settings: PrintSe
         return <td key={x} style={cell?.colors ? {
           backgroundColor: cell.colors.background ?? undefined,
           color: cell.colors.foreground ?? undefined,
-          fontSize: cell.colors.font_size ? `${cell.colors.font_size * scale}pt` : undefined,
+          fontSize: cell.colors.font_size ? `${cell.colors.font_size * scale}px` : undefined,
           printColorAdjust: "exact",
         } : undefined}>{cell?.text}</td>;
       })}
     </tr>;
     return <section className="pdf-sheet-band" key={columns[0]}>
       <table className="pdf-sheet-table" data-gridlines={gridlines}
-        style={{ width: `${width}mm`, fontSize: `${10 * scale}pt` }}>
+        style={{ width: `${width}mm`, fontSize: `${13 * scale}px` }}>
         <colgroup>
           {coordinates && <col style={{ width: `${rowWidth}mm` }}/>}
           {columns.map(x => <col key={x}/>)}

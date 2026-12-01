@@ -37,6 +37,7 @@ export type Snapshot = {
   revision?: number;
   sheet_id?: number;
   sheets?: SheetInfo[];
+  row_font_sizes?: Record<number, number>;
   can_undo?: boolean;
   can_redo?: boolean;
   history_locked?: boolean;
@@ -54,7 +55,9 @@ export type Snapshot = {
   error: CoreError | null;
 };
 export type Action =
-  | { action: "initialize" | "inspect" | "run" | "clear_program" | "delete_sheet" | "export_workbook" | "schedule_wave" | "cancel_run" | "undo" | "redo" }
+  | { action: "inspect" | "run" | "clear_program" | "delete_sheet" | "export_workbook" | "schedule_wave" | "cancel_run" | "undo" | "redo" }
+  | { action: "initialize"; sheet_name?: string }
+  | { action: "set_font_size"; size: number | null; areas?: PrintArea[] }
   | { action: "create_sheet" | "rename_sheet" | "copy_sheet" | "new_workbook"; name: string }
   | { action: "move_sheet"; index: number }
   | { action: "set_schedule_paused"; paused: boolean }
