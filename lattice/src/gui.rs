@@ -38,6 +38,8 @@ pub(crate) enum Action {
     MoveSheet { index: usize },
     ExportWorkbook,
     ImportWorkbook { contents: String },
+    Undo,
+    Redo,
     ScheduleWave,
     SetSchedulePaused { paused: bool },
     CancelRun,
@@ -51,6 +53,28 @@ pub(crate) enum Action {
     Run,
     ClearProgram,
     SetMode { reactive: bool },
+}
+
+impl Action {
+    fn records_history(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateSheet { .. }
+                | Self::RenameSheet { .. }
+                | Self::DeleteSheet
+                | Self::CopySheet { .. }
+                | Self::MoveSheet { .. }
+                | Self::Set { .. }
+                | Self::SetMany { .. }
+                | Self::ChangeKind { .. }
+                | Self::SetColors { .. }
+                | Self::Create { .. }
+                | Self::Update { .. }
+                | Self::Run
+                | Self::ClearProgram
+                | Self::SetMode { .. }
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,6 +211,10 @@ pub(crate) fn process_document(document: &mut Document, mut request: Request) ->
     let old_scope = document.grid().scope;
     let first = document.sheets().next().map(|(id, _)| id);
     let mut sheet = request.sheet_id.or(first).unwrap_or(1);
+    let checkpoint = request
+        .action
+        .records_history()
+        .then(|| document.checkpoint(sheet));
     let mut mutation = true;
     let mut exported = None;
     let result = match &request.action {
@@ -207,7 +235,12 @@ pub(crate) fn process_document(document: &mut Document, mut request: Request) ->
             })
         }
         Action::CreateSheet { name } => document.create_sheet(name).map(|id| sheet = id),
-        Action::RenameSheet { name } => document.rename_sheet(sheet, name),
+        Action::RenameSheet { name } => {
+            mutation = document
+                .sheet(sheet)
+                .is_none_or(|current| current.name() != name);
+            document.rename_sheet(sheet, name)
+        }
         Action::DeleteSheet => {
             if document.sheets().count() <= 1 {
                 Err(Error::new(
@@ -221,7 +254,30 @@ pub(crate) fn process_document(document: &mut Document, mut request: Request) ->
             }
         }
         Action::CopySheet { name } => document.copy_sheet(sheet, name).map(|id| sheet = id),
-        Action::MoveSheet { index } => document.move_sheet(sheet, *index),
+        Action::MoveSheet { index } => {
+            mutation = document
+                .sheets()
+                .nth(*index)
+                .is_none_or(|(id, _)| id != sheet);
+            document.move_sheet(sheet, *index)
+        }
+        Action::Undo | Action::Redo => {
+            if !request.valid_view() || request.selected.contains(&0) {
+                return invalid_view();
+            }
+            let restored = document.restore_history(matches!(request.action, Action::Redo));
+            mutation = restored.is_some();
+            if let Some(preferred) = restored {
+                sheet = if document.sheet(preferred).is_some() {
+                    preferred
+                } else if document.sheet(sheet).is_some() {
+                    sheet
+                } else {
+                    document.grid().scope
+                };
+            }
+            Ok(())
+        }
         Action::ExportWorkbook => {
             mutation = false;
             export_workbook(document).map(|text| exported = Some(text))
@@ -236,15 +292,36 @@ pub(crate) fn process_document(document: &mut Document, mut request: Request) ->
                 return json!({"error":describe_error(&Error::new(ErrorKind::InvalidCoordinate,"worksheet does not exist"))});
             }
             let grid = document.grid_mut();
+            let previous_dirty = checkpoint
+                .as_ref()
+                .and_then(|_| grid.dirty.replace(Default::default()));
             grid.scope = sheet;
             let response = process(grid, request);
             grid.scope = old_scope;
+            if let (Some(before), Some(previous)) = (checkpoint, previous_dirty) {
+                let changed = grid
+                    .dirty
+                    .replace(previous)
+                    .expect("active edit")
+                    .into_inner();
+                if !changed.is_empty() {
+                    grid.dirty
+                        .as_ref()
+                        .expect("document tracks writes")
+                        .borrow_mut()
+                        .extend(changed);
+                    document.remember(before, sheet);
+                }
+            }
             document.change_revision();
             return attach_document(response, document, sheet, None);
         }
     };
     if let Err(error) = result {
         return json!({"error":describe_error(&error)});
+    }
+    if let Some(before) = checkpoint.filter(|_| mutation) {
+        document.remember(before, sheet);
     }
     let printing = matches!(request.action, Action::PrintSheet { .. });
     if !printing {
@@ -276,6 +353,8 @@ pub(crate) fn attach_document(
 ) -> Json {
     response["sheet_id"] = json!(sheet);
     response["revision"] = json!(document.revision);
+    response["can_undo"] = json!(document.can_undo());
+    response["can_redo"] = json!(document.can_redo());
     response["sheets"] = json!(document
         .sheets()
         .map(|(id, sheet)| json!({ "id":id, "name":sheet.name() }))
@@ -295,16 +374,8 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
     }
     let [x, y] = request.selected;
     let [left, top] = request.origin;
-    if request.width == 0
-        || request.height == 0
-        || request.width > 24
-        || request.height > 64
-        || left == 0
-        || top == 0
-        || left.checked_add(request.width - 1).is_none()
-        || top.checked_add(request.height - 1).is_none()
-    {
-        return json!({ "error": { "kind": "InvalidCoordinate", "message": "invalid visible grid area" } });
+    if !request.valid_view() {
+        return invalid_view();
     }
     if matches!(request.action, Action::Initialize) {
         match demo() {
@@ -342,6 +413,8 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
         | Action::DeleteSheet
         | Action::CopySheet { .. }
         | Action::MoveSheet { .. }
+        | Action::Undo
+        | Action::Redo
         | Action::ImportWorkbook { .. }
         | Action::ExportWorkbook => Err(Error::new(
             ErrorKind::UnknownMethod,
@@ -426,6 +499,22 @@ pub(crate) fn process(book: &mut Workbook, request: Request) -> Json {
         "selected": describe_selected(book, selected),
         "error": error.as_ref().map(describe_error)
     })
+}
+
+impl Request {
+    fn valid_view(&self) -> bool {
+        let [left, top] = self.origin;
+        (1..=24).contains(&self.width)
+            && (1..=64).contains(&self.height)
+            && left > 0
+            && top > 0
+            && left.checked_add(self.width - 1).is_some()
+            && top.checked_add(self.height - 1).is_some()
+    }
+}
+
+fn invalid_view() -> Json {
+    json!({ "error": { "kind": "InvalidCoordinate", "message": "invalid visible grid area" } })
 }
 
 fn print_sheet(book: &Workbook, areas: &[[u32; 4]]) -> Result<Json> {

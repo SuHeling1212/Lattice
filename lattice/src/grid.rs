@@ -434,7 +434,6 @@ impl Program {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn unchanged_from(&self, old: &Self) -> bool {
         Arc::ptr_eq(&self.code, &old.code)
             && self.status == old.status
@@ -515,6 +514,63 @@ impl Default for Workbook {
 }
 
 impl Workbook {
+    pub(crate) fn history_weight(&self) -> usize {
+        self.values.len()
+            + self.colors.len()
+            + self.watchers.len()
+            + self
+                .programs
+                .values()
+                .map(|program| {
+                    1 + program.source.len() / 128 + program.reads.len() + program.retry_reads.len()
+                })
+                .sum::<usize>()
+    }
+
+    pub(crate) fn history_snapshot(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.events.clear();
+        snapshot.dirty = None;
+        for program in snapshot.programs.values_mut() {
+            // A native host job cannot be resumed from a workbook checkpoint.
+            if matches!(
+                program.status,
+                ProgramStatus::Running | ProgramStatus::Waiting
+            ) {
+                program.status = ProgramStatus::Pending;
+            }
+        }
+        snapshot
+    }
+
+    pub(crate) fn restore_history(&mut self, mut snapshot: Self) {
+        if let Some(dirty) = self.dirty.take() {
+            let changed = self
+                .occupied_cells()
+                .chain(snapshot.occupied_cells())
+                .filter_map(|(cell, _)| {
+                    let program_changed =
+                        match (self.programs.get(&cell), snapshot.programs.get(&cell)) {
+                            (Some(before), Some(after)) => !after.unchanged_from(before),
+                            (None, None) => false,
+                            _ => true,
+                        };
+                    (program_changed
+                        || self.values.get(&cell) != snapshot.values.get(&cell)
+                        || self.colors.get(&cell) != snapshot.colors.get(&cell))
+                    .then_some(cell)
+                });
+            dirty.borrow_mut().extend(changed);
+            snapshot.dirty = Some(dirty);
+        }
+        if self.schedule_paused() {
+            snapshot.pause_schedule();
+        } else {
+            snapshot.resume_schedule();
+        }
+        *self = snapshot;
+    }
+
     pub fn cell(&self, x: u32, y: u32) -> Result<Cell> {
         self.cell_on(self.scope, x, y)
     }
@@ -680,7 +736,9 @@ impl Workbook {
     pub(crate) fn set_cell_colors(&mut self, cell: Cell, colors: CellColors) -> Result<()> {
         self.check_cell(cell)?;
         colors.validate()?;
-        self.store_cell_colors(cell, colors);
+        if self.cell_colors(cell).cloned().unwrap_or_default() != colors {
+            self.store_cell_colors(cell, colors);
+        }
         Ok(())
     }
 
@@ -781,6 +839,7 @@ impl Workbook {
             ));
         }
         self.programs.insert(cell, Program::new(cell, source)?);
+        self.mark_dirty(cell);
         self.schedule(vec![cell]);
         Ok(())
     }

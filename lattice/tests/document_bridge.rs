@@ -12,6 +12,125 @@ fn send(doc: &mut Document, sheet: u32, action: Value) -> Value {
 }
 
 #[test]
+fn undo_and_redo_restore_a_batch_and_its_cross_sheet_result() {
+    let mut doc = Document::default();
+    send(
+        &mut doc,
+        1,
+        json!({"action":"new_workbook","name":"Inputs"}),
+    );
+    send(
+        &mut doc,
+        1,
+        json!({"action":"set","kind":"number","text":"10"}),
+    );
+    send(
+        &mut doc,
+        1,
+        json!({"action":"create_sheet","name":"Results"}),
+    );
+    let program = "return grid.cell(1,1,1).get() + grid.cell(2,1,1).get()";
+    send(
+        &mut doc,
+        1,
+        json!({"action":"set","kind":"number","text":"20","selected":[2,1]}),
+    );
+    assert!(send(&mut doc, 2, json!({"action":"create","source":program}))["error"].is_null());
+    let initial = send(&mut doc, 2, json!({"action":"set_mode","reactive":true}));
+    assert_eq!(initial["selected"]["value"], "30");
+
+    let edit = send(
+        &mut doc,
+        1,
+        json!({"action":"set_many","edits":[
+            {"cell":[1,1],"kind":"number","text":"25"},
+            {"cell":[2,1],"kind":"number","text":"35"}
+        ]}),
+    );
+    assert_eq!(edit["can_undo"], true);
+    assert_eq!(
+        send(&mut doc, 2, json!({"action":"inspect"}))["selected"]["value"],
+        "60"
+    );
+
+    let undo = send(&mut doc, 2, json!({"action":"undo"}));
+    assert_eq!(undo["sheet_id"], 1);
+    assert_eq!(undo["selected"]["value"], "10");
+    assert!(undo["revision"].as_u64().unwrap() > edit["revision"].as_u64().unwrap());
+    assert_eq!(
+        send(&mut doc, 2, json!({"action":"inspect"}))["selected"]["value"],
+        "30"
+    );
+    assert!(!send(
+        &mut doc,
+        1,
+        json!({"action":"set","kind":"number","text":"invalid"})
+    )["error"]
+        .is_null());
+    assert_eq!(
+        send(
+            &mut doc,
+            1,
+            json!({"action":"set","kind":"number","text":"10"})
+        )["can_redo"],
+        true
+    );
+
+    let redo = send(&mut doc, 1, json!({"action":"redo"}));
+    assert_eq!(redo["selected"]["value"], "25");
+    assert_eq!(redo["can_redo"], false);
+    assert_eq!(
+        send(&mut doc, 2, json!({"action":"inspect"}))["selected"]["value"],
+        "60"
+    );
+    send(&mut doc, 1, json!({"action":"undo"}));
+    let edit = send(
+        &mut doc,
+        1,
+        json!({"action":"set","kind":"number","text":"30"}),
+    );
+    assert_eq!(edit["can_redo"], false);
+    assert_eq!(
+        send(&mut doc, 2, json!({"action":"inspect"}))["selected"]["value"],
+        "50"
+    );
+}
+
+#[test]
+fn history_restores_deleted_sheet_and_keeps_sheet_ids_unique() {
+    let mut doc = Document::default();
+    let initial = send(
+        &mut doc,
+        1,
+        json!({"action":"new_workbook","name":"Inputs"}),
+    );
+    assert_eq!(initial["can_undo"], false);
+    send(&mut doc, 1, json!({"action":"create_sheet","name":"Notes"}));
+    send(
+        &mut doc,
+        2,
+        json!({"action":"set","kind":"text","text":"keep"}),
+    );
+    send(
+        &mut doc,
+        2,
+        json!({"action":"set_colors","colors":{"background":"#abcdef","font_size":20}}),
+    );
+    let deleted = send(&mut doc, 2, json!({"action":"delete_sheet"}));
+    assert_eq!(deleted["sheet_id"], 1);
+    let undo = send(&mut doc, 1, json!({"action":"undo"}));
+    assert_eq!(undo["sheet_id"], 2);
+    assert_eq!(undo["selected"]["value"], "keep");
+    assert_eq!(undo["selected"]["colors"]["font_size"], 20);
+    let redo = send(&mut doc, 2, json!({"action":"redo"}));
+    assert_eq!(redo["sheet_id"], 1);
+    assert_eq!(redo["sheets"].as_array().unwrap().len(), 1);
+    let next = send(&mut doc, 1, json!({"action":"create_sheet","name":"New"}));
+    assert_eq!(next["sheet_id"], 3);
+    assert_eq!(next["can_redo"], false);
+}
+
+#[test]
 fn bridge_uses_stable_sheets_and_round_trips_a_live_graph() {
     let mut doc = Document::default();
     let fresh = send(
@@ -96,10 +215,23 @@ fn desktop_host_opens_saves_and_saves_as_with_distinct_paths() {
     assert!(host.save_file(Some(&first)).unwrap());
     assert!(send(json!({"action":"set","kind":"number","text":"21"}))["error"].is_null());
     assert!(host.save_file(Some(&second)).unwrap());
+    let undo = send(json!({"action":"undo"}));
+    assert_eq!(undo["selected"]["value"], "17");
+    assert_eq!(undo["saved"], false);
+    assert!(host.save_file(None).unwrap());
+    let mut saved_undo = lattice::persistence::load(&second).unwrap();
+    assert_eq!(
+        crate::send(&mut saved_undo, 1, json!({"action":"inspect"}))["selected"]["value"],
+        "17"
+    );
+    let redo = send(json!({"action":"redo"}));
+    assert_eq!(redo["selected"]["value"], "21");
+    assert!(host.save_file(None).unwrap());
     assert_eq!(host.open_file(&first).unwrap(), 1);
     let original = send(json!({"action":"inspect"}));
     assert_eq!(original["selected"]["value"], "17");
     assert_eq!(original["saved"], true);
+    assert_eq!(original["can_undo"], false);
     assert_eq!(host.open_file(&second).unwrap(), 1);
     assert_eq!(send(json!({"action":"inspect"}))["selected"]["value"], "21");
     std::fs::remove_dir_all(dir).unwrap();

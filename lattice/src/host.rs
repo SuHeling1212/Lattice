@@ -160,7 +160,8 @@ return amount * workflow.wait(7, 9)
             gui::Action::NewWorkbook { .. } | gui::Action::ImportWorkbook { .. }
         );
         let removing = matches!(request.action, gui::Action::DeleteSheet);
-        if (reset && !state.active.is_empty())
+        let restoring = matches!(request.action, gui::Action::Undo | gui::Action::Redo);
+        if ((reset || restoring) && !state.active.is_empty())
             || (removing && state.active.keys().any(|cell| cell.sheet() == sheet))
         {
             return json!({"error":gui::describe_error(&busy())});
@@ -227,6 +228,7 @@ return amount * workflow.wait(7, 9)
             }
         }
         response["api_origin"] = json!(state.api_origin);
+        response["history_locked"] = json!(!state.active.is_empty());
         response["file_path"] = json!(state.file_path);
         response["saved"] = json!(state.saved_revision == Some(state.book.revision));
         response["revision"] = json!(state.book.revision);

@@ -60,14 +60,23 @@ body { margin: 0 }
 }
 .ribbon-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none }
 .ribbon-tabs > * { flex-shrink: 0 }
+.ribbon-history-controls,
 .ribbon-run-controls {
   display: flex;
   flex: none;
   align-items: center;
   gap: 2px;
+}
+.ribbon-history-controls {
+  border-inline-end: 1px solid var(--line);
+  padding-inline-end: 5px;
+  margin-inline-end: 4px;
+}
+.ribbon-run-controls {
   margin-inline-start: auto;
   padding-inline-start: 6px;
 }
+.ribbon-history-controls .fui-Button,
 .ribbon-run-controls .fui-Button { width: 30px; min-height: 28px }
 .quick-run:not(:disabled) { color: var(--blue-strong) }
 .quick-pause[data-paused="true"]:not(:disabled) {

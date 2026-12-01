@@ -1,5 +1,5 @@
 use crate::{Cell, Error, ErrorKind, Range, Result, Workbook};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 pub type SheetId = u32;
 
@@ -21,6 +21,8 @@ pub struct Document {
     order: Vec<SheetId>,
     pub(crate) high_water: SheetId,
     pub(crate) revision: u64,
+    undo: VecDeque<Checkpoint>,
+    redo: VecDeque<Checkpoint>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saved: std::cell::RefCell<Option<crate::persistence::SavePoint>>,
 }
@@ -36,13 +38,79 @@ impl Default for Document {
             order: Vec::new(),
             high_water: 0,
             revision: 0,
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
             #[cfg(not(target_arch = "wasm32"))]
             saved: Default::default(),
         }
     }
 }
 
+pub(crate) struct Checkpoint {
+    grid: Workbook,
+    sheets: BTreeMap<SheetId, Sheet>,
+    order: Vec<SheetId>,
+    sheet: SheetId,
+    opposite_sheet: SheetId,
+    weight: usize,
+}
+
+fn push_history(history: &mut VecDeque<Checkpoint>, checkpoint: Checkpoint) {
+    const MAX_ENTRIES: usize = 32;
+    const MAX_CELL_ENTRIES: usize = 250_000;
+    let mut weight = checkpoint.weight + history.iter().map(|item| item.weight).sum::<usize>();
+    while !history.is_empty() && (history.len() >= MAX_ENTRIES || weight > MAX_CELL_ENTRIES) {
+        weight -= history.pop_front().expect("nonempty history").weight;
+    }
+    history.push_back(checkpoint);
+}
+
 impl Document {
+    pub(crate) fn checkpoint(&self, sheet: SheetId) -> Checkpoint {
+        Checkpoint {
+            grid: self.grid.history_snapshot(),
+            sheets: self.sheets.clone(),
+            order: self.order.clone(),
+            sheet,
+            opposite_sheet: sheet,
+            weight: self.grid.history_weight() + self.sheets.len(),
+        }
+    }
+
+    pub(crate) fn remember(&mut self, mut checkpoint: Checkpoint, sheet: SheetId) {
+        checkpoint.opposite_sheet = sheet;
+        push_history(&mut self.undo, checkpoint);
+        self.redo.clear();
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(crate) fn restore_history(&mut self, redo: bool) -> Option<SheetId> {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let checkpoint = from.pop_back()?;
+        let current = Checkpoint {
+            grid: self.grid.history_snapshot(),
+            sheets: std::mem::replace(&mut self.sheets, checkpoint.sheets),
+            order: std::mem::replace(&mut self.order, checkpoint.order),
+            sheet: checkpoint.opposite_sheet,
+            opposite_sheet: checkpoint.sheet,
+            weight: self.grid.history_weight() + self.grid.sheets.len(),
+        };
+        self.grid.restore_history(checkpoint.grid);
+        push_history(to, current);
+        Some(checkpoint.sheet)
+    }
+
     pub(crate) fn from_single(mut grid: Workbook, name: String) -> Self {
         grid.dirty = Some(Default::default());
         let id = grid.scope;

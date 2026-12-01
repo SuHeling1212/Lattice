@@ -5,7 +5,7 @@ import {
   Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Select, Slider, Tab, TabList, Toolbar, ToolbarButton, ToolbarDivider, Tooltip, webDarkTheme, webLightTheme,
 } from "@fluentui/react-components";
 import {
-  Add16Regular, ArrowLeft16Regular, BookOpen16Regular, Checkmark16Regular, ChevronDown16Regular, Code16Regular,
+  Add16Regular, ArrowLeft16Regular, ArrowRedo16Regular, ArrowUndo16Regular, BookOpen16Regular, Checkmark16Regular, ChevronDown16Regular, Code16Regular,
   Delete16Regular, Dismiss16Regular, DocumentAdd16Regular, DocumentBulletList16Regular, DocumentPdf16Regular,
   Edit16Regular, FolderOpen16Regular, Globe16Regular, PanelRight16Regular, Pause16Filled, Play16Filled,
   PlayCircle16Regular, QuestionCircle16Regular, Save16Regular, SaveMultiple16Regular, Search16Regular,
@@ -142,6 +142,11 @@ function App() {
   const code = drafts[key] ?? source;
   const changed = code !== source;
   const enabled = ready && !busy;
+  const historyEnabled = enabled && !programEditor && !picking && !snapshot?.data.history_locked;
+  const canUndo = historyEnabled && !!snapshot?.data.can_undo;
+  const canRedo = historyEnabled && !!snapshot?.data.can_redo;
+  const undoLabel = tr("撤销", "Undo");
+  const redoLabel = tr("重做", "Redo");
   const canEditCell = enabled && !picking && !!current && (isProgram || current.input !== null);
   const inspectorLabel = panel ? tr("隐藏检查器", "Hide inspector") : tr("显示检查器", "Show inspector");
   const logLabel = logOpen ? tr("隐藏执行日志", "Hide execution log") : tr("显示执行日志", "Show execution log");
@@ -310,6 +315,10 @@ function App() {
           report(errorText(data.error), true);
           return false;
         }
+        if (action.action === "undo" || action.action === "redo") {
+          setEdit(null);
+          setCellInput(data.selected.input ?? "");
+        }
         if (action.action === "update" || action.action === "create" || action.action === "clear_program" || action.action === "change_kind") {
           setDrafts(previous => {
             const next = { ...previous };
@@ -334,6 +343,8 @@ function App() {
         else if (action.action === "set_mode") report(action.reactive ? tr("已切换到自动运行", "Switched to auto run") : tr("已切换到手动运行", "Switched to manual run"));
         else if (action.action === "create") report(tr(`已创建程序 ${coordinateText(target)}`, `Created program ${coordinateText(target)}`));
         else if (action.action === "update") report(tr("已保存源码", "Source saved"));
+        else if (action.action === "undo") report(tr("已撤销上一步操作", "Last action undone"));
+        else if (action.action === "redo") report(tr("已重做上一步操作", "Last action redone"));
         else if (action.action === "cancel_run") report(tr("已请求停止", "Stop requested"));
       }
       return true;
@@ -664,7 +675,24 @@ function App() {
     return () => window.removeEventListener("keydown", shortcuts);
   }, [picking, programEditor, search, locale]);
 
+  useEffect(() => {
+    function historyShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      const redo = (key === "z" && event.shiftKey) || (key === "y" && event.ctrlKey && !event.shiftKey);
+      if (key !== "z" && !redo) return;
+      if (search || programEditor || event.composedPath().some(node => node instanceof HTMLElement &&
+        (node.isContentEditable || node.matches("input:not([readonly]), textarea:not([readonly]), [role=dialog]")))) return;
+      event.preventDefault();
+      if (redo ? canRedo : canUndo) void perform([{ action: redo ? "redo" : "undo" }]);
+    }
+    window.addEventListener("keydown", historyShortcut);
+    return () => window.removeEventListener("keydown", historyShortcut);
+  });
+
   const commands = [
+    { title: undoLabel, category: tr("开始", "Home"), keywords: "undo 撤回 ctrl+z", run: () => perform([{ action: "undo" }]), disabled: !canUndo },
+    { title: redoLabel, category: tr("开始", "Home"), keywords: "redo 恢复 ctrl+y", run: () => perform([{ action: "redo" }]), disabled: !canRedo },
     { title: tr("新建工作簿", "New workbook"), category: tr("文件", "File"), keywords: "new workbook", run: newWorkbook, disabled: !enabled },
     { title: tr("打开工作簿", "Open workbook"), category: tr("文件", "File"), keywords: "open SQLite lattice", run: () => workbookFile("open"), disabled: !enabled },
     { title: tr("保存工作簿", "Save workbook"), category: tr("文件", "File"), keywords: "save SQLite lattice", run: () => workbookFile("save"), disabled: !enabled },
@@ -762,6 +790,16 @@ function App() {
     <div className="sheet-view" hidden={programEditor}>
     {!programEditor && <div className="ribbon" aria-label={tr("功能区", "Ribbon")}>
       <div className="ribbon-tab-bar">
+        <div className="ribbon-history-controls" role="group" aria-label={tr("编辑历史", "Edit history")}>
+          <Tooltip content={`${undoLabel} (Ctrl+Z / ⌘Z)`} relationship="description" showDelay={HINT_DELAY}>
+            <Button size="small" appearance="subtle" icon={<ArrowUndo16Regular/>} aria-label={undoLabel}
+              aria-keyshortcuts="Control+Z Meta+Z" disabled={!canUndo} onClick={() => void perform([{ action: "undo" }])}/>
+          </Tooltip>
+          <Tooltip content={`${redoLabel} (Ctrl+Y / ⌘⇧Z)`} relationship="description" showDelay={HINT_DELAY}>
+            <Button size="small" appearance="subtle" icon={<ArrowRedo16Regular/>} aria-label={redoLabel}
+              aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={!canRedo} onClick={() => void perform([{ action: "redo" }])}/>
+          </Tooltip>
+        </div>
         <TabList className="ribbon-tabs" size="small" selectedValue={ribbonTab} aria-label={tr("功能区选项卡", "Ribbon tabs")}
           onTabSelect={(_, data) => setRibbonTab(data.value as RibbonTab)}>
           {RIBBON_TABS.map(({ value, label }) => <Tab key={value} id={`ribbon-tab-${value}`}
