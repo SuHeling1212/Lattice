@@ -4,7 +4,7 @@ import {
   Button, Input, Popover, PopoverSurface, PopoverTrigger, ToolbarButton,
 } from "@fluentui/react-components";
 import type { CellColors } from "./engine";
-import { ChevronDown16Regular } from "@fluentui/react-icons";
+import { Color16Regular } from "@fluentui/react-icons";
 
 const PALETTE = [
   "#ffffff", "#d9d9d9", "#595959", "#000000", "#c00000", "#ff6600", "#ffd966", "#70ad47",
@@ -120,7 +120,7 @@ export function CellColorMenu({ colors, disabled, onSelect }: Props) {
     setOpen(data.open);
   }} positioning="below-start">
     <PopoverTrigger disableButtonEnhancement>
-      <ToolbarButton aria-expanded={open} disabled={disabled} icon={<ChevronDown16Regular/>}>{tr("颜色", "Colors")}</ToolbarButton>
+      <ToolbarButton aria-expanded={open} disabled={disabled} icon={<Color16Regular/>}>{tr("颜色", "Colors")}</ToolbarButton>
     </PopoverTrigger>
     <PopoverSurface aria-label={tr("单元格颜色", "Cell colors")} className="cell-palette">
       <div className="cell-palette-custom">

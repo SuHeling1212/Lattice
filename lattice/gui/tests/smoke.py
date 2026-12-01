@@ -48,7 +48,7 @@ with sync_playwright() as pw:
     expect(tab("程序")).to_be_focused()
     page.keyboard.press("Enter")
     expect(tab("程序")).to_have_attribute("aria-selected", "true")
-    expect(program_tools.get_by_role("button", name="运行")).to_be_visible()
+    expect(page.get_by_role("group", name="运行控制").get_by_role("button", name="运行")).to_be_visible()
     expect(page.get_by_role("button", name="求和", exact=True)).to_have_count(0)
     tab("程序").blur()
 

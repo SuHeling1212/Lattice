@@ -36,25 +36,59 @@ body { margin: 0 }
 }
 .top {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 310px) minmax(max-content, 1fr);
-  min-height: 43px;
-  padding: 4px 10px;
-  gap: 12px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: 41px;
+  padding: 4px 8px;
+  gap: 8px;
   background: var(--subtle);
 }
-.identity { display: flex; align-items: center; gap: 9px; white-space: nowrap }
+.identity { display: flex; align-items: center; gap: 6px; white-space: nowrap }
 .identity strong { font-weight: 600 }
 .app-mark { flex: none; color: var(--blue-strong) }
 .document-name { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis }
 .divider { width: 1px; height: 16px; flex: none; background: var(--line) }
-.search-trigger { justify-content: start; min-width: 0; width: 100%; grid-column: 2 }
+.search-trigger { justify-content: start; min-width: 0; width: min(100%, 275px); grid-column: 2 }
 
 .sheet-view { display: flex; flex: 1; min-height: 0; flex-direction: column }
 .ribbon { flex: none; background: var(--surface) }
-.ribbon-tabs { padding-inline: 8px; border-bottom: 1px solid var(--line); background: var(--subtle) }
-.toolbar { min-height: 39px; padding: 3px 10px; overflow-x: auto; background: var(--surface) }
+.ribbon-tab-bar {
+  display: flex;
+  align-items: center;
+  padding-inline: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--subtle);
+}
+.ribbon-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none }
+.ribbon-tabs > * { flex-shrink: 0 }
+.ribbon-run-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+  padding-inline-start: 6px;
+}
+.ribbon-run-controls .fui-Button { width: 30px; min-height: 28px }
+.quick-run:not(:disabled) { color: var(--blue-strong) }
+.quick-pause[data-paused="true"]:not(:disabled) {
+  background: var(--blue-soft);
+  color: var(--blue-strong);
+}
+.ribbon .toolbar {
+  gap: 3px;
+  min-height: 37px;
+  padding: 3px 8px;
+  overflow-x: auto;
+  background: var(--surface);
+}
 .toolbar > * { flex-shrink: 0 }
-.font-size-control { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+.ribbon .toolbar button.fui-Button {
+  min-width: 0;
+  padding-inline: 7px;
+  column-gap: 4px;
+  white-space: nowrap;
+}
+.font-size-control { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; white-space: nowrap }
 .symbol { font: 17px/1 "Segoe UI", system-ui, sans-serif }
 .formula { padding: 4px 10px; background: var(--surface) }
 .value-form { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0 }
@@ -186,7 +220,7 @@ body { margin: 0 }
 }
 @media (max-width: 540px) {
   .top { grid-template-columns: auto minmax(0, 1fr) }
-  .top .top-actions { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; flex-wrap: wrap }
+  .top .top-actions { grid-column: 1 / -1; justify-content: flex-end; min-width: 0; flex-wrap: wrap }
   .program-editor-bar { flex-wrap: wrap }
   .editor-actions { flex: 1 1 100% }
   .inspector { position: absolute; inset: 0 0 0 auto; box-shadow: var(--shadow8); z-index: 4 }
@@ -224,7 +258,10 @@ body { margin: 0 }
   .pdf-sheet-table tr { break-inside: avoid }
 }
 
-.top-actions { display: flex; align-items: center; justify-content: end; min-width: max-content }
+.top-actions { display: flex; align-items: center; justify-content: end; gap: 2px; min-width: max-content }
+.top-actions .fui-Button { min-width: 28px; padding-inline: 6px; column-gap: 4px }
+.language-control { display: flex; align-items: center; gap: 2px; color: var(--muted) }
+.language-control > svg { flex: none }
 .top-actions a { white-space: nowrap }
 .sheet-strip { display: flex; flex: none; align-items: center; gap: 4px; border-top: 1px solid var(--line); background: var(--subtle) }
 .sheet-strip .sheet-tabs { min-width: 0; overflow-x: auto; padding-inline: 4px }

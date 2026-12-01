@@ -5,9 +5,12 @@ import {
   Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Select, Slider, Tab, TabList, Toolbar, ToolbarButton, ToolbarDivider, Tooltip, webDarkTheme, webLightTheme,
 } from "@fluentui/react-components";
 import {
-  Add16Regular, ArrowLeft16Regular, Checkmark16Regular, ChevronDown16Regular, DarkTheme20Regular, Delete16Regular, Dismiss16Regular,
-  DocumentBulletList20Regular, Edit16Regular, PanelRight20Regular, Play16Filled, QuestionCircle16Regular,
-  Search20Regular, Table20Regular,
+  Add16Regular, ArrowLeft16Regular, BookOpen16Regular, Checkmark16Regular, ChevronDown16Regular, Code16Regular,
+  Delete16Regular, Dismiss16Regular, DocumentAdd16Regular, DocumentBulletList16Regular, DocumentPdf16Regular,
+  Edit16Regular, FolderOpen16Regular, Globe16Regular, PanelRight16Regular, Pause16Filled, Play16Filled,
+  PlayCircle16Regular, QuestionCircle16Regular, Save16Regular, SaveMultiple16Regular, Search16Regular,
+  Search20Regular, Stop16Regular, Table16Regular, TextFontSize16Regular, WeatherMoon16Regular,
+  WeatherSunny16Regular, ZoomFit16Regular,
 } from "@fluentui/react-icons";
 import { desktop, dispatch, nativeFile, nativeWorkflow, observeRuntime, type Action, type Coordinates, type CoreError, type InputKind, type Point, type Snapshot, type View } from "./engine";
 import { errorLabel, initialLocale, LocaleContext, translate, type Locale } from "./locale";
@@ -724,46 +727,66 @@ function App() {
     setFeedback(undefined);
   }
 
+  const calculationPaused = snapshot?.data.schedule_paused === true;
+  const calculationLabel = calculationPaused ? tr("继续计算", "Resume calculation") : tr("暂停计算", "Pause calculation");
+  const runLabel = tr("运行", "Run");
   const visibleFeedback = feedback ?? { text: ready ? tr("就绪", "Ready") : tr("正在加载 Virel 内核…", "Loading the Virel engine…"), error: false };
   return <LocaleContext.Provider value={locale}><FluentProvider theme={dark ? webDarkTheme : webLightTheme}>
     <div className="app" data-theme={dark ? "dark" : "light"}>
     <header className="top">
-      <div className="identity"><Table20Regular className="app-mark" aria-hidden="true"/><strong>Lattice</strong><span className="divider"/><span className="document-name">{tr("工作簿", "Workbook")}</span></div>
+      <div className="identity"><Table16Regular className="app-mark" aria-hidden="true"/><strong>Lattice</strong><span className="divider"/><span className="document-name">{tr("工作簿", "Workbook")}</span></div>
       <Tooltip content={tr("Ctrl 或 ⌘ + K", "Ctrl or ⌘ + K")} relationship="description" showDelay={HINT_DELAY}>
-        <Button size="small" className="search-trigger" icon={<Search20Regular/>} onClick={() => { setQuery(""); setSearch(true); }}>{tr("搜索功能", "Find commands")}</Button>
+        <Button size="small" className="search-trigger" icon={<Search16Regular/>} onClick={() => { setQuery(""); setSearch(true); }}>{tr("搜索功能", "Find commands")}</Button>
       </Tooltip>
       <div className="top-actions">
-        <Select className="locale-select" size="small" aria-label={tr("界面语言", "Interface language")} value={locale}
+        <div className="language-control">
+          <Globe16Regular aria-hidden="true"/>
+          <Select className="locale-select" size="small" aria-label={tr("界面语言", "Interface language")} value={locale}
           onChange={(_, data) => changeLocale(data.value === "en" ? "en" : "zh-CN")}>
           <option value="zh-CN" lang="zh-CN">简体中文</option>
           <option value="en" lang="en">English</option>
-        </Select>
+          </Select>
+        </div>
         {!programEditor && <Tooltip content={inspectorLabel} relationship="label" showDelay={HINT_DELAY}>
-          <Button size="small" appearance="subtle" icon={<PanelRight20Regular/>} aria-expanded={panel}
+          <Button size="small" appearance="subtle" icon={<PanelRight16Regular/>} aria-expanded={panel}
             aria-controls="inspector" onClick={() => setPanel(value => !value)}/>
         </Tooltip>}
         <Tooltip content={logLabel} relationship="label" showDelay={HINT_DELAY}>
-          <Button size="small" appearance="subtle" icon={<DocumentBulletList20Regular/>} aria-expanded={logOpen}
+          <Button size="small" appearance="subtle" icon={<DocumentBulletList16Regular/>} aria-expanded={logOpen}
             aria-controls="execution-log" onClick={() => setLogOpen(value => !value)}/>
         </Tooltip>
-        {REFERENCE_URL && <Button as="a" size="small" appearance="subtle"
+        {REFERENCE_URL && <Button as="a" size="small" appearance="subtle" icon={<BookOpen16Regular/>}
           href={locale === "en" ? `${REFERENCE_URL}en.html` : REFERENCE_URL} target="_blank" rel="noopener">{tr("Virel 文档", "Virel reference")}</Button>}
       </div>
     </header>
     <div className="sheet-view" hidden={programEditor}>
     {!programEditor && <div className="ribbon" aria-label={tr("功能区", "Ribbon")}>
-      <TabList className="ribbon-tabs" size="small" selectedValue={ribbonTab} aria-label={tr("功能区选项卡", "Ribbon tabs")}
-        onTabSelect={(_, data) => setRibbonTab(data.value as RibbonTab)}>
-        {RIBBON_TABS.map(({ value, label }) => <Tab key={value} id={`ribbon-tab-${value}`}
-          aria-controls={`ribbon-${value}`} value={value}>{label}</Tab>)}
-      </TabList>
+      <div className="ribbon-tab-bar">
+        <TabList className="ribbon-tabs" size="small" selectedValue={ribbonTab} aria-label={tr("功能区选项卡", "Ribbon tabs")}
+          onTabSelect={(_, data) => setRibbonTab(data.value as RibbonTab)}>
+          {RIBBON_TABS.map(({ value, label }) => <Tab key={value} id={`ribbon-tab-${value}`}
+            aria-controls={`ribbon-${value}`} value={value}>{label}</Tab>)}
+        </TabList>
+        <div className="ribbon-run-controls" role="group" aria-label={tr("运行控制", "Run controls")}>
+          <Tooltip content={runLabel} relationship="description" showDelay={HINT_DELAY}>
+            <Button className="quick-run" size="small" appearance="subtle" icon={<Play16Filled/>}
+              aria-label={runLabel} disabled={!enabled || !isProgram || active} onClick={runCode}/>
+          </Tooltip>
+          <Tooltip content={calculationLabel} relationship="description" showDelay={HINT_DELAY}>
+            <Button className="quick-pause" size="small" appearance="subtle"
+              icon={calculationPaused ? <PlayCircle16Regular/> : <Pause16Filled/>}
+              aria-label={calculationLabel} data-paused={calculationPaused} disabled={!enabled}
+              onClick={() => void perform([{ action: "set_schedule_paused", paused: !calculationPaused }])}/>
+          </Tooltip>
+        </div>
+      </div>
       <div id="ribbon-home" role="tabpanel" aria-labelledby="ribbon-tab-home" hidden={ribbonTab !== "home"}>
         <Toolbar className="toolbar" size="small" aria-label={tr("开始命令", "Home commands")}>
           <ToolbarButton icon={<Edit16Regular/>} disabled={!canEditCell}
             onClick={() => editPoint(selected)}>{tr("编辑单元格", "Edit cell")}</ToolbarButton>
           <CellColorMenu colors={current?.colors} disabled={!enabled || !current || !!picking}
             onSelect={changeColor}/>
-          <label className="font-size-control">{tr("字号", "Font size")}
+          <label className="font-size-control"><TextFontSize16Regular aria-hidden="true"/>{tr("字号", "Font size")}
             <Select size="small" aria-label={tr("字体大小", "Font size")} value={String(current?.colors?.font_size ?? 13)} disabled={!enabled || !current || !!picking}
               onChange={(_, data) => void perform([{ action: "set_colors", colors: { background: null, foreground: null, ...current?.colors, font_size: Number(data.value) === 13 ? null : Number(data.value) } }])}>
               {Array.from({ length: 65 }, (_, index) => index + 8).map(size => <option key={size} value={size}>{size}</option>)}
@@ -801,36 +824,32 @@ function App() {
         <Toolbar className="toolbar" size="small" aria-label={tr("程序命令", "Program commands")}>
           <ToolbarButton icon={<Add16Regular/>} disabled={!enabled || current?.kind !== "empty"} onClick={() => void createProgram()}>{tr("新建", "New")}</ToolbarButton>
           <Tooltip content={tr("双击程序单元格或按 F2 也可打开", "Double-click a program cell or press F2 to open the editor")} relationship="description" showDelay={HINT_DELAY}>
-            <ToolbarButton icon={<Edit16Regular/>} disabled={!enabled || !isProgram} onClick={openProgramEditor}>{tr("打开编辑器", "Open editor")}</ToolbarButton>
+            <ToolbarButton icon={<Code16Regular/>} disabled={!enabled || !isProgram} onClick={openProgramEditor}>{tr("打开编辑器", "Open editor")}</ToolbarButton>
           </Tooltip>
-          <ToolbarButton icon={<Play16Filled/>} disabled={!enabled || !isProgram || active} onClick={runCode}>{tr("运行", "Run")}</ToolbarButton>
           <ToolbarButton icon={<Delete16Regular/>} disabled={!enabled || !isProgram || active || !!picking}
             onClick={clearProgram}>{tr("移除程序", "Remove Program")}</ToolbarButton>
-          <ToolbarButton disabled={!enabled || (!active && current?.status !== "queued")} onClick={() => void perform([{action:"cancel_run"}])}>{tr("停止", "Stop")}</ToolbarButton>
-          <ToolbarButton disabled={!enabled} onClick={() => void perform([{action:"set_schedule_paused",paused:!snapshot?.data.schedule_paused}])}>
-            {snapshot?.data.schedule_paused ? tr("继续计算", "Resume calculation") : tr("暂停计算", "Pause calculation")}
-          </ToolbarButton>
+          <ToolbarButton icon={<Stop16Regular/>} disabled={!enabled || (!active && current?.status !== "queued")} onClick={() => void perform([{action:"cancel_run"}])}>{tr("停止", "Stop")}</ToolbarButton>
           <ToolbarDivider/>
-          <ToolbarButton icon={<DocumentBulletList20Regular/>} aria-expanded={logOpen} aria-controls="execution-log"
+          <ToolbarButton icon={<DocumentBulletList16Regular/>} aria-expanded={logOpen} aria-controls="execution-log"
             onClick={() => setLogOpen(value => !value)}>{tr("执行日志", "Execution log")}</ToolbarButton>
         </Toolbar>
       </div>
       <div id="ribbon-view" role="tabpanel" aria-labelledby="ribbon-tab-view" hidden={ribbonTab !== "view"}>
         <Toolbar className="toolbar" size="small" aria-label={tr("视图命令", "View commands")}>
-          <ToolbarButton icon={<PanelRight20Regular/>} aria-expanded={panel} onClick={() => setPanel(value => !value)}>{inspectorLabel}</ToolbarButton>
-          <ToolbarButton icon={<DarkTheme20Regular/>} onClick={() => setDark(value => !value)}>{dark ? tr("浅色主题", "Light theme") : tr("深色主题", "Dark theme")}</ToolbarButton>
+          <ToolbarButton icon={<PanelRight16Regular/>} aria-expanded={panel} onClick={() => setPanel(value => !value)}>{inspectorLabel}</ToolbarButton>
+          <ToolbarButton icon={dark ? <WeatherSunny16Regular/> : <WeatherMoon16Regular/>} onClick={() => setDark(value => !value)}>{dark ? tr("浅色主题", "Light theme") : tr("深色主题", "Dark theme")}</ToolbarButton>
           <ToolbarDivider/>
-          <ToolbarButton onClick={() => setZoom(100)}>{tr("重置缩放", "Reset zoom")}</ToolbarButton>
+          <ToolbarButton icon={<ZoomFit16Regular/>} onClick={() => setZoom(100)}>{tr("重置缩放", "Reset zoom")}</ToolbarButton>
         </Toolbar>
       </div>
       <div id="ribbon-file" role="tabpanel" aria-labelledby="ribbon-tab-file" hidden={ribbonTab !== "file"}>
         <Toolbar className="toolbar" size="small" aria-label={tr("文件命令", "File commands")}>
-          <ToolbarButton disabled={!enabled} onClick={newWorkbook}>{tr("新建工作簿", "New workbook")}</ToolbarButton>
-          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("open")}>{tr("打开", "Open")}</ToolbarButton>
-          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("save")}>{tr("保存", "Save")}</ToolbarButton>
-          <ToolbarButton disabled={!enabled} onClick={() => void workbookFile("save_as")}>{tr("另存为", "Save as")}</ToolbarButton>
+          <ToolbarButton icon={<DocumentAdd16Regular/>} disabled={!enabled} onClick={newWorkbook}>{tr("新建工作簿", "New workbook")}</ToolbarButton>
+          <ToolbarButton icon={<FolderOpen16Regular/>} disabled={!enabled} onClick={() => void workbookFile("open")}>{tr("打开", "Open")}</ToolbarButton>
+          <ToolbarButton icon={<Save16Regular/>} disabled={!enabled} onClick={() => void workbookFile("save")}>{tr("保存", "Save")}</ToolbarButton>
+          <ToolbarButton icon={<SaveMultiple16Regular/>} disabled={!enabled} onClick={() => void workbookFile("save_as")}>{tr("另存为", "Save as")}</ToolbarButton>
           <ToolbarDivider/>
-          <ToolbarButton disabled={!enabled} onClick={() => setExportOpen(true)}>{tr("导出为 PDF", "Export as PDF")}</ToolbarButton>
+          <ToolbarButton icon={<DocumentPdf16Regular/>} disabled={!enabled} onClick={() => setExportOpen(true)}>{tr("导出为 PDF", "Export as PDF")}</ToolbarButton>
         </Toolbar>
       </div>
     </div>}
@@ -947,7 +966,7 @@ function App() {
             <Button size="small" appearance="primary" icon={<Play16Filled/>} disabled={!enabled || !isProgram || active} onClick={runCode}>{tr("运行", "Run")}</Button>
           </Tooltip>
           <Tooltip content={logLabel} relationship="label" showDelay={HINT_DELAY}>
-            <Button size="small" appearance="subtle" icon={<DocumentBulletList20Regular/>} aria-expanded={logOpen}
+            <Button size="small" appearance="subtle" icon={<DocumentBulletList16Regular/>} aria-expanded={logOpen}
               aria-controls="execution-log" onClick={() => setLogOpen(value => !value)}/>
           </Tooltip>
         </div>
