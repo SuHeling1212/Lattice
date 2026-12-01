@@ -90,7 +90,7 @@ function App() {
   }
   const [sheets, setSheets] = useState([1]);
   const [sheetId, setSheetId] = useState(1);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [sheetToDelete, setSheetToDelete] = useState<number | null>(null);
   const [rename, setRename] = useState<{ id: number; name: string } | null>(null);
   const [fontDraft, setFontDraft] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -295,9 +295,10 @@ function App() {
       for (const action of actions) {
         if (action.action === "run") report(tr(`正在运行程序 ${coordinateText(target)}…`, `Running program ${coordinateText(target)}…`));
         const data = await dispatch({ ...action, ...showPoint(view, target), selected: target }, targetSheet);
-        if (data.selected) setSnapshot({ point: target, data });
+        const keepActiveSheet = targetSheet !== sheetId && data.sheets?.some(sheet => sheet.id === sheetId);
+        if (data.selected && !keepActiveSheet) setSnapshot({ point: target, data });
         readSheetMetadata(data);
-        if (data.sheet_id !== undefined && (data.sheet_id !== sheetId || action.action === "new_workbook" || action.action === "import_workbook")) {
+        if (!keepActiveSheet && data.sheet_id !== undefined && (data.sheet_id !== sheetId || action.action === "new_workbook" || action.action === "import_workbook")) {
           if (action.action === "new_workbook" || action.action === "import_workbook") {
             resetDocumentView();
             browserSavedRevision.current = data.revision;
@@ -445,9 +446,10 @@ function App() {
   }
 
   function removeSheet() {
-    if (sheets.length < 2) return;
-    setConfirmDelete(false);
-    void perform([{ action: "delete_sheet" }]);
+    if (sheetToDelete === null || sheets.length < 2 || !enabled) return;
+    setSheetToDelete(null);
+    if (rename?.id === sheetToDelete) setRename(null);
+    void perform([{ action: "delete_sheet" }], selected, sheetToDelete);
   }
 
   function confirmReplace() {
@@ -748,7 +750,7 @@ function App() {
     { title: tr("工作簿另存为", "Save workbook as"), category: tr("文件", "File"), keywords: "save as SQLite lattice", run: () => workbookFile("save_as"), disabled: !enabled },
     { title: tr("新建工作表", "New worksheet"), category: tr("文件", "File"), keywords: "sheet tab", run: addSheet, disabled: !enabled },
     { title: tr("重命名工作表", "Rename worksheet"), category: tr("文件", "File"), keywords: "sheet rename", run: () => { setProgramEditor(false); startRename(); }, disabled: !enabled },
-    { title: tr("删除当前工作表", "Delete current worksheet"), category: tr("文件", "File"), keywords: "sheet delete", run: () => setConfirmDelete(true), disabled: !enabled || sheets.length < 2 },
+    { title: tr("删除当前工作表", "Delete current worksheet"), category: tr("文件", "File"), keywords: "sheet delete", run: () => setSheetToDelete(sheetId), disabled: !enabled || sheets.length < 2 },
     { title: tr("复制工作表", "Duplicate worksheet"), category: tr("文件", "File"), keywords: "sheet copy clone", run: () => perform([{action:"copy_sheet",name:tr(`${sheetName(sheetId)} 副本`,`${sheetName(sheetId)} copy`)}]), disabled: !enabled },
     { title: tr("工作表向前移动", "Move worksheet left"), category: tr("文件", "File"), keywords: "sheet order", run: () => perform([{action:"move_sheet",index:sheets.indexOf(sheetId)-1}]), disabled: !enabled || sheets.indexOf(sheetId) <= 0 },
     { title: tr("工作表向后移动", "Move worksheet right"), category: tr("文件", "File"), keywords: "sheet order", run: () => perform([{action:"move_sheet",index:sheets.indexOf(sheetId)+1}]), disabled: !enabled || sheets.indexOf(sheetId) >= sheets.length-1 },
@@ -992,10 +994,29 @@ function App() {
         <div className="sheet-strip">
           <TabList className="sheet-tabs" size="small" selectedValue={sheetId} aria-label={tr("工作表", "Worksheet")}
             onTabSelect={(_, data) => switchSheet(data.value as number)}>
-            {sheets.map(id => <Tab key={id} value={id} title={tr(`工作表 ID ${id}`, `Worksheet ID ${id}`)}
-              disabled={busy} onDoubleClick={() => startRename(id)}>{sheetName(id)}</Tab>)}
+            {sheets.map(id => <Menu key={id} openOnContext hasIcons positioning="above-start">
+              <MenuTrigger>
+                <Tab value={id} disabled={busy} aria-haspopup="menu"
+                  title={tr(`工作表 ID ${id} · 右键打开菜单`, `Worksheet ID ${id} · Right-click for options`)}
+                  onKeyDown={event => {
+                    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+                    event.preventDefault();
+                    const tab = event.currentTarget;
+                    const rect = tab.getBoundingClientRect();
+                    tab.dispatchEvent(new MouseEvent("contextmenu", {
+                      bubbles: true, cancelable: true, button: 2,
+                      clientX: rect.left + rect.width / 2, clientY: rect.top,
+                    }));
+                  }}>{sheetName(id)}</Tab>
+              </MenuTrigger>
+              <MenuPopover><MenuList aria-label={sheetName(id)}>
+                <MenuItem icon={<Edit16Regular/>} disabled={!enabled} onClick={() => startRename(id)}>{tr("重命名工作表", "Rename worksheet")}</MenuItem>
+                <MenuItem icon={<Delete16Regular/>} disabled={!enabled || sheets.length < 2}
+                  onClick={() => setSheetToDelete(id)}>{tr("删除工作表", "Delete worksheet")}</MenuItem>
+              </MenuList></MenuPopover>
+            </Menu>)}
           </TabList>
-          {rename && <form className="sheet-rename" onSubmit={renameSheet}>
+          {rename && <form key={rename.id} className="sheet-rename" onSubmit={renameSheet}>
             <Input size="small" autoFocus aria-label={tr("工作表名称", "Worksheet name")} value={rename.name}
               onFocus={event => event.currentTarget.select()}
               onChange={(_, data) => setRename({ ...rename, name: data.value })}
@@ -1005,16 +1026,9 @@ function App() {
             <Button size="small" appearance="subtle" icon={<Dismiss16Regular/>} onClick={() => setRename(null)}
               aria-label={tr("取消重命名", "Cancel rename")}/>
           </form>}
-          <div className="sheet-actions">
-            <Tooltip content={tr("新建工作表", "New worksheet")} relationship="label" showDelay={HINT_DELAY}>
-              <Button size="small" appearance="subtle" icon={<Add16Regular/>} disabled={!enabled} onClick={addSheet}/>
-            </Tooltip>
-            <Button size="small" appearance="subtle" icon={<Edit16Regular/>} aria-label={tr("重命名工作表", "Rename worksheet")} disabled={!enabled} onClick={() => startRename()}/>
-            <Tooltip content={sheets.length === 1 ? tr("至少保留一张工作表", "Keep at least one worksheet") : tr("删除当前工作表", "Delete current worksheet")} relationship="description" showDelay={HINT_DELAY}>
-              <Button size="small" appearance="subtle" icon={<Delete16Regular/>} aria-label={tr("删除当前工作表", "Delete current worksheet")}
-                disabled={!enabled || sheets.length === 1} onClick={() => setConfirmDelete(true)}/>
-            </Tooltip>
-          </div>
+          <Tooltip content={tr("新建工作表", "New worksheet")} relationship="label" showDelay={HINT_DELAY}>
+            <Button size="small" appearance="subtle" icon={<Add16Regular/>} disabled={!enabled} onClick={addSheet}/>
+          </Tooltip>
         </div>
       </main>
       {panel && <aside id="inspector" className="inspector" aria-label={tr("单元格检查器", "Cell inspector")}
@@ -1120,12 +1134,12 @@ function App() {
       try { await perform([{ action: "import_workbook", contents: await file.text() }]); }
       catch (error) { report(String(error),true,true); }
     }}/>
-    <Dialog open={confirmDelete} onOpenChange={(_, data) => setConfirmDelete(data.open)}>
+    <Dialog open={sheetToDelete !== null} onOpenChange={(_, data) => { if (!data.open) setSheetToDelete(null); }}>
       <DialogSurface><DialogBody>
-        <DialogTitle>{tr(`删除${sheetName(sheetId)}？`, `Delete ${sheetName(sheetId)}?`)}</DialogTitle>
+        <DialogTitle>{sheetToDelete !== null && tr(`删除「${sheetName(sheetToDelete)}」？`, `Delete “${sheetName(sheetToDelete)}”?`)}</DialogTitle>
         <DialogContent>{tr("该工作表里的数据和程序将被删除。", "This worksheet's data and programs will be deleted.")}</DialogContent>
-        <DialogActions><Button onClick={() => setConfirmDelete(false)}>{tr("取消", "Cancel")}</Button>
-          <Button appearance="primary" onClick={removeSheet}>{tr("删除", "Delete")}</Button></DialogActions>
+        <DialogActions><Button onClick={() => setSheetToDelete(null)}>{tr("取消", "Cancel")}</Button>
+          <Button appearance="primary" disabled={!enabled} onClick={removeSheet}>{tr("删除", "Delete")}</Button></DialogActions>
       </DialogBody></DialogSurface>
     </Dialog>
     {exportOpen && <PdfExport sheetId={sheetId} view={view} selected={selected} areas={areas} onClose={() => setExportOpen(false)}/>}

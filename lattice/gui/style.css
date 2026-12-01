@@ -281,7 +281,6 @@ body { margin: 0 }
 .sheet-rename { display: flex; align-items: center; min-width: 0; gap: 2px }
 .sheet-rename .fui-Input { width: clamp(70px, 18vw, 180px); min-width: 0 }
 .sheet-rename .fui-Button { flex: none }
-.sheet-actions { display: flex; align-items: center; gap: 4px }
 .panel-resize { position: absolute; z-index: 5; touch-action: none }
 .panel-resize[aria-orientation="vertical"] { inset: 0 auto 0 -6px; width: 12px; cursor: col-resize }
 .panel-resize[aria-orientation="horizontal"] { inset: -6px 0 auto; height: 12px; cursor: row-resize }
