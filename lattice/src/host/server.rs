@@ -51,8 +51,8 @@ impl ApiServer {
             authorization: format!("Bearer {token}"),
             page: page.map(|html| {
                 html.replacen(
-                    "<div id=\"root\">",
-                    "<div id=\"root\" data-lattice-host=\"true\">",
+                    "<div id=\"root\"",
+                    "<div id=\"root\" data-lattice-host=\"true\"",
                     1,
                 )
             }),
