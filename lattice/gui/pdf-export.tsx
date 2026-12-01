@@ -2,8 +2,9 @@ import { errorDetail, useTranslate } from "./locale";
 import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import {
-  Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Select,
+  Button, Checkbox, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
 } from "@fluentui/react-components";
+import { ChoiceMenu } from "./choice-menu";
 import { dispatch, type Point, type PrintSheet, type View } from "./engine";
 import { bounds, type Area } from "./grid";
 
@@ -105,21 +106,17 @@ export function PdfExport({ sheetId, view, selected, areas, onClose }: Props) {
           <DialogTitle>{tr("导出为 PDF", "Export as PDF")}</DialogTitle>
           <DialogContent className="pdf-content">
             <div className="pdf-options">
-              <Field label={tr("导出范围", "Export range")}><Select value={scope} onChange={(_, data) => setScope(data.value)}>
-                <option value="sheet">{tr("当前工作表", "Current worksheet")}</option><option value="selection">{tr("当前选区", "Current selection")}</option>
-              </Select></Field>
-              <Field label={tr("纸张", "Paper")}><Select value={paper} onChange={(_, data) => setPaper(data.value as keyof typeof PAPER)}>
-                {Object.keys(PAPER).map(size => <option key={size} value={size}>{size === "Letter" ? tr("信纸", "Letter") : size}</option>)}
-              </Select></Field>
-              <Field label={tr("方向", "Orientation")}><Select value={String(landscape)} onChange={(_, data) => setLandscape(data.value === "true")}>
-                <option value="false">{tr("纵向", "Portrait")}</option><option value="true">{tr("横向", "Landscape")}</option>
-              </Select></Field>
-              <Field label={tr("边距", "Margins")}><Select value={String(margin)} onChange={(_, data) => setMargin(Number(data.value))}>
-                <option value="8">{tr("窄", "Narrow")}</option><option value="15">{tr("普通", "Normal")}</option><option value="22">{tr("宽", "Wide")}</option>
-              </Select></Field>
-              <Field label={tr("缩放", "Scaling")}><Select value={String(fitWidth)} onChange={(_, data) => setFitWidth(data.value === "true")}>
-                <option value="false">{tr("原始大小，按页分列", "Actual size, split columns across pages")}</option><option value="true">{tr("所有列缩放到一页宽", "Fit all columns on one page wide")}</option>
-              </Select></Field>
+              <ChoiceMenu label={tr("导出范围", "Export range")} value={scope} onChange={setScope}
+                options={[{ value: "sheet", label: tr("当前工作表", "Current worksheet") }, { value: "selection", label: tr("当前选区", "Current selection") }]}/>
+              <ChoiceMenu<keyof typeof PAPER> label={tr("纸张", "Paper")} value={paper} onChange={setPaper}
+                options={(Object.keys(PAPER) as (keyof typeof PAPER)[]).map(size => ({ value: size, label: size === "Letter" ? tr("信纸", "Letter") : size }))}/>
+              <ChoiceMenu label={tr("方向", "Orientation")} value={landscape ? "landscape" : "portrait"} onChange={value => setLandscape(value === "landscape")}
+                options={[{ value: "portrait", label: tr("纵向", "Portrait") }, { value: "landscape", label: tr("横向", "Landscape") }]}/>
+              <ChoiceMenu label={tr("边距", "Margins")} value={String(margin)} onChange={value => setMargin(Number(value))}
+                options={[{ value: "8", label: tr("窄", "Narrow") }, { value: "15", label: tr("普通", "Normal") }, { value: "22", label: tr("宽", "Wide") }]}/>
+              <ChoiceMenu label={tr("缩放", "Scaling")} value={fitWidth ? "fit" : "actual"} onChange={value => setFitWidth(value === "fit")}
+                options={[{ value: "actual", label: tr("原始大小，按页分列", "Actual size, split columns across pages") },
+                  { value: "fit", label: tr("所有列缩放到一页宽", "Fit all columns on one page wide") }]}/>
               <Checkbox label={tr("网格线", "Gridlines")} checked={gridlines} onChange={(_, data) => setGridlines(data.checked === true)}/>
               <Checkbox label={tr("行列坐标", "Row and column coordinates")} checked={coordinates} onChange={(_, data) => setCoordinates(data.checked === true)}/>
               <Checkbox label={tr("每页重复导出范围首行", "Repeat the first exported row on every page")} checked={repeatFirstRow} onChange={(_, data) => setRepeatFirstRow(data.checked === true)}/>

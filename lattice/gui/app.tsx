@@ -2,7 +2,7 @@ import { createRoot } from "react-dom/client";
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, FluentProvider,
-  Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Select, Slider, Tab, TabList, Toolbar, ToolbarButton, ToolbarDivider, Tooltip, webDarkTheme, webLightTheme,
+  Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Slider, Tab, TabList, Toolbar, ToolbarButton, ToolbarDivider, Tooltip, webDarkTheme, webLightTheme,
 } from "@fluentui/react-components";
 import {
   Add16Regular, ArrowLeft16Regular, ArrowRedo16Regular, ArrowUndo16Regular, BookOpen16Regular, Checkmark16Regular, ChevronDown16Regular, Code16Regular,
@@ -15,6 +15,7 @@ import {
 import { desktop, dispatch, nativeFile, nativeWorkflow, observeRuntime, type Action, type Coordinates, type CoreError, type InputKind, type Point, type Snapshot, type View } from "./engine";
 import { errorLabel, initialLocale, LocaleContext, translate, type Locale } from "./locale";
 import { CellColorMenu } from "./cell-color-menu";
+import { ChoiceMenu } from "./choice-menu";
 import { PdfExport } from "./pdf-export";
 import { ResizeHandle } from "./resize-handle";
 import { VirelEditor } from "./virel-editor";
@@ -26,7 +27,10 @@ type RibbonTab = "home" | "program" | "view" | "file";
 type RangeFunction = "sum" | "average";
 const HINT_DELAY = 600;
 const DEFAULT_SOURCE = "return 0";
-const FONT_SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
+const FONT_SIZES = Array.from({ length: 65 }, (_, index) => {
+  const size = String(index + 8);
+  return { value: size, label: `${size} px` };
+});
 const INITIAL_CELL: Point = [7, 3];
 const INITIAL_VIEW: View = { origin: [1, 1], width: 12, height: 22 };
 const NUMERIC = /^[+-]?\d+(?:\.\d+)?(?:\s*\/\s*[+-]?\d+(?:\.\d+)?)?$/;
@@ -92,7 +96,6 @@ function App() {
   const [sheetId, setSheetId] = useState(1);
   const [sheetToDelete, setSheetToDelete] = useState<number | null>(null);
   const [rename, setRename] = useState<{ id: number; name: string } | null>(null);
-  const [fontDraft, setFontDraft] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const browserSavedRevision = useRef<number | undefined>(undefined);
   const [inspectorWidth, setInspectorWidth] = useState(320);
@@ -261,7 +264,6 @@ function App() {
   useEffect(() => {
     setCellInput(current?.input ?? "");
   }, [key, current?.input]);
-  useEffect(() => setFontDraft(null), [key, areas]);
 
   const onViewport = useCallback((width: number, height: number) => {
     setView(old => old.width === width && old.height === height ? old : ({
@@ -423,7 +425,6 @@ function App() {
 
   function setFontSize(size: number | null) {
     if (!canFormat) return;
-    setFontDraft(null);
     if (areas.some(area => {
       const [left, top, right, bottom] = bounds(area);
       return (right - left + 1) * (bottom - top + 1) > 100_000;
@@ -432,17 +433,6 @@ function App() {
       return;
     }
     void perform([{ action: "set_font_size", size, areas: areas.map(bounds) }]);
-  }
-
-  function commitFontSize() {
-    if (fontDraft === null) return;
-    setFontDraft(null);
-    const size = Number(fontDraft.trim());
-    if (!/^\d+$/.test(fontDraft.trim()) || size < 8 || size > 72) {
-      report(tr("字号须为 8–72 的整数", "Enter a whole font size from 8 to 72"), true);
-      return;
-    }
-    setFontSize(size);
   }
 
   function removeSheet() {
@@ -818,14 +808,9 @@ function App() {
         <Button size="small" className="search-trigger" icon={<Search16Regular/>} onClick={() => { setQuery(""); setSearch(true); }}>{tr("搜索功能", "Find commands")}</Button>
       </Tooltip>
       <div className="top-actions">
-        <div className="language-control">
-          <Globe16Regular aria-hidden="true"/>
-          <Select className="locale-select" size="small" aria-label={tr("界面语言", "Interface language")} value={locale}
-          onChange={(_, data) => changeLocale(data.value === "en" ? "en" : "zh-CN")}>
-          <option value="zh-CN" lang="zh-CN">简体中文</option>
-          <option value="en" lang="en">English</option>
-          </Select>
-        </div>
+        <ChoiceMenu<Locale> label={tr("界面语言", "Interface language")} showLabel={false} icon={<Globe16Regular/>}
+          value={locale} onChange={changeLocale}
+          options={[{ value: "zh-CN", label: "简体中文", lang: "zh-CN" }, { value: "en", label: "English", lang: "en" }]}/>
         {!programEditor && <Tooltip content={inspectorLabel} relationship="label" showDelay={HINT_DELAY}>
           <Button size="small" appearance="subtle" icon={<PanelRight16Regular/>} aria-expanded={panel}
             aria-controls="inspector" onClick={() => setPanel(value => !value)}/>
@@ -875,54 +860,34 @@ function App() {
             onClick={() => editPoint(selected)}>{tr("编辑单元格", "Edit cell")}</ToolbarButton>
           <CellColorMenu colors={current?.colors} disabled={!enabled || !current || !!picking}
             onSelect={changeColor}/>
-          <div className="font-size-control" role="group" aria-label={tr("字号", "Font size")}>
-            <TextFontSize16Regular aria-hidden="true"/>
-            <Input size="small" inputMode="numeric" aria-label={tr("字体大小", "Font size")}
-              title={tr("字号（8–72 px）", "Font size (8–72 px)")} value={fontDraft ?? String(fontSize)} disabled={!canFormat}
-              onFocus={event => event.currentTarget.select()}
-              onChange={(_, data) => setFontDraft(data.value)} onBlur={commitFontSize}
-              onKeyDown={event => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                } else if (event.key === "Escape") {
-                  event.stopPropagation();
-                  setFontDraft(null);
-                }
-              }}/>
-            <Menu>
-              <MenuTrigger disableButtonEnhancement>
-                <Button size="small" appearance="subtle" icon={<ChevronDown16Regular/>} disabled={!canFormat}
-                  aria-label={tr("选择字号", "Choose font size")}/>
-              </MenuTrigger>
-              <MenuPopover className="font-size-menu"><MenuList>
-                <MenuItem onClick={() => setFontSize(null)}>{tr("默认（13 px）", "Default (13 px)")}</MenuItem>
-                {FONT_SIZES.map(size => <MenuItem key={size} onClick={() => setFontSize(size)}>{size}</MenuItem>)}
-              </MenuList></MenuPopover>
-            </Menu>
-          </div>
-          <Select size="small" aria-label={tr("修改当前单元格类型", "Change current cell type")} value={current?.kind ?? "empty"}
+          <ChoiceMenu label={tr("字号", "Font size")} icon={<TextFontSize16Regular/>} disabled={!canFormat}
+            allowReselect={areas.length > 0}
+            value={String(current?.colors?.font_size ?? "default")} displayValue={`${fontSize} px`}
+            options={[{ value: "default", label: tr("默认（13 px）", "Default (13 px)") }, ...FONT_SIZES]}
+            onChange={value => setFontSize(value === "default" ? null : Number(value))}/>
+          <ChoiceMenu label={tr("类型", "Type")} value={current?.kind ?? "empty"}
             disabled={!enabled || !current || active || !!picking}
-            onChange={(_, data) => {
-              if (data.value === "program") void createProgram();
-              else void perform([{ action: "change_kind", kind: data.value as InputKind }]);
-            }}>
-            <option value="empty">{tr("类型：空", "Type: Empty")}</option>
-            <option value="number">{tr("类型：数值", "Type: Number")}</option>
-            <option value="text">{tr("类型：文本", "Type: Text")}</option>
-            <option value="bool">{tr("类型：布尔", "Type: Boolean")}</option>
-            {current?.kind === "object" && <option value="object" disabled>{tr("类型：对象", "Type: Object")}</option>}
-            <option value="program" disabled={current?.kind !== "empty" && !isProgram}>{tr("类型：程序", "Type: Program")}</option>
-          </Select>
+            onChange={kind => {
+              if (kind === "program") void createProgram();
+              else if (kind !== "object") void perform([{ action: "change_kind", kind }]);
+            }}
+            options={[
+              { value: "empty", label: TYPE_LABEL.empty },
+              { value: "number", label: TYPE_LABEL.number },
+              { value: "text", label: TYPE_LABEL.text },
+              { value: "bool", label: TYPE_LABEL.bool },
+              ...(current?.kind === "object" ? [{ value: "object" as const, label: TYPE_LABEL.object, disabled: true }] : []),
+              { value: "program", label: TYPE_LABEL.program, disabled: current?.kind !== "empty" && !isProgram },
+            ]}/>
           <ToolbarDivider/>
           <Tooltip content={tr("先选结果单元格，再选择求和范围", "Select an empty result cell, then choose the range to sum")} relationship="description" showDelay={HINT_DELAY}>
             <ToolbarButton icon={<span className="symbol" aria-hidden="true">∑</span>} disabled={!enabled} onClick={() => pickFunction("sum")}>{tr("求和", "Sum")}</ToolbarButton>
           </Tooltip>
           <Menu>
             <MenuTrigger disableButtonEnhancement>
-              <ToolbarButton icon={<ChevronDown16Regular/>} disabled={!enabled}>{tr("函数", "Functions")}</ToolbarButton>
+              <ToolbarButton className="action-menu-trigger" disabled={!enabled}>{tr("函数", "Functions")}<ChevronDown16Regular aria-hidden="true"/></ToolbarButton>
             </MenuTrigger>
-            <MenuPopover><MenuList>
+            <MenuPopover className="choice-popover"><MenuList>
               <MenuItem onClick={() => pickFunction("sum")}>{tr("求和", "Sum")}</MenuItem>
               <MenuItem onClick={() => pickFunction("average")}>{tr("平均值", "Average")}</MenuItem>
             </MenuList></MenuPopover>
@@ -970,9 +935,14 @@ function App() {
         <Button size="small" type="submit" disabled={!enabled}>{tr("定位", "Go")}</Button>
       </form>
       <form className="value-form" onSubmit={event => { event.preventDefault(); if (isProgram) explainProgramResult(); else if (enabled && !picking && current && current.input !== null) saveValue(cellInput, inputKind); }}>
-        <Select size="small" aria-label={tr("单元格类型", "Cell type")} icon={<ChevronDown16Regular/>} disabled={!enabled || isProgram || current?.input === null} value={inputKind} onChange={(_, data) => setInputKind(data.value)}>
-          <option value="auto">{tr("自动", "Auto")}</option><option value="number">{tr("数值", "Number")}</option><option value="text">{tr("文本", "Text")}</option><option value="bool">{tr("布尔", "Boolean")}</option><option value="empty">{tr("清空", "Clear")}</option>
-        </Select>
+        <ChoiceMenu label={tr("输入类型", "Input type")} showLabel={false} value={inputKind} disabled={!enabled || isProgram || current?.input === null}
+          onChange={setInputKind} options={[
+            { value: "auto", label: tr("自动", "Auto") },
+            { value: "number", label: TYPE_LABEL.number },
+            { value: "text", label: TYPE_LABEL.text },
+            { value: "bool", label: TYPE_LABEL.bool },
+            { value: "empty", label: tr("清空", "Clear") },
+          ]}/>
         <Input size="small" className="cell-value" ref={valueEditor} aria-label={tr("单元格内容", "Cell contents")} disabled={!enabled || !!picking} readOnly={valueBarReadOnly} onFocus={explainProgramResult} onClick={explainProgramResult} title={isProgram ? tr("程序返回值，按 F2 编辑代码", "Program result. Press F2 to edit its code.") : undefined} placeholder={tr("输入数值或文本", "Enter a number or text")} value={valueBarText} onChange={(_, data) => setCellInput(data.value)}/>
         <Tooltip content={tr("保存单元格", "Save cell")} relationship="label" showDelay={HINT_DELAY}>
           <Button size="small" appearance="subtle" type="submit" icon={<Checkmark16Regular/>} disabled={!enabled || isProgram || !current || current.input === null || !!picking}/>
@@ -1060,10 +1030,11 @@ function App() {
                   <Button size="small" appearance="subtle" onClick={copyEndpoint}>{tr("复制地址", "Copy endpoint")}</Button>
                 </Tooltip>
               </dd></>}
-              <dt>{tr("运行方式", "Run mode")}</dt><dd><Select size="small" aria-label={tr("运行方式", "Run mode")} value={current.mode ?? "manual"} disabled={!enabled || active}
-                onChange={(_, data) => void perform([{ action: "set_mode", reactive: data.value === "reactive" }])}>
-                <option value="manual">{tr("手动", "Manual")}</option><option value="reactive">{tr("自动", "Auto")}</option>
-              </Select></dd>
+              <dt>{tr("运行方式", "Run mode")}</dt><dd>
+                <ChoiceMenu label={tr("运行方式", "Run mode")} showLabel={false} value={current.mode ?? "manual"} disabled={!enabled || active}
+                  onChange={value => void perform([{ action: "set_mode", reactive: value === "reactive" }])}
+                  options={[{ value: "manual", label: tr("手动", "Manual") }, { value: "reactive", label: tr("自动", "Auto") }]}/>
+              </dd>
               <dt><Tooltip content={tr("蓝色虚线标出程序的目标选择器选中的单元格", "The blue dashed outline marks the cells selected by the program")} relationship="description" showDelay={HINT_DELAY}>
                 <span tabIndex={0} className="has-hint">{tr("目标选择器", "Target selector")}</span>
               </Tooltip></dt><dd><span id="selector-summary">{tr(`${current.selection_size} 格`, `${current.selection_size} ${current.selection_size === 1 ? "cell" : "cells"}`)}</span>

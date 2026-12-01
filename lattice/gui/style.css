@@ -97,10 +97,11 @@ body { margin: 0 }
   column-gap: 4px;
   white-space: nowrap;
 }
-.font-size-control { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; white-space: nowrap }
-.font-size-control .fui-Input { width: 44px }
-.font-size-control input { text-align: center; padding-inline: 3px }
-.font-size-menu { max-height: min(340px, 55vh); overflow-y: auto }
+.choice-trigger.fui-Button, .action-menu-trigger.fui-Button { gap: 5px; white-space: nowrap }
+.choice-label { opacity: .78 }
+.choice-value { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.choice-chevron { flex: none; margin-inline-start: auto }
+.choice-popover { max-height: min(340px, 55vh); max-width: calc(100vw - 16px); overflow: auto }
 .symbol { font: 17px/1 "Segoe UI", system-ui, sans-serif }
 .formula { padding: 4px 10px; background: var(--surface) }
 .value-form { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0 }
@@ -241,6 +242,7 @@ body { margin: 0 }
 .pdf-dialog { max-width: min(900px, calc(100vw - 32px)) }
 .pdf-content { display: grid; grid-template-columns: minmax(170px, 1fr) minmax(0, 3fr); gap: 16px }
 .pdf-options { display: grid; align-content: start; gap: 8px }
+.pdf-options .choice-trigger { justify-content: start; width: 100%; min-width: 0 }
 .pdf-preview { min-height: 180px; max-height: 55vh; overflow: auto; padding: 10px; background: #e9e9e9; color: #222 }
 .pdf-preview .pdf-sheet-band { width: max-content; margin-bottom: 10px; padding: 12px; background: white }
 .pdf-sheet-table { border-collapse: collapse; table-layout: fixed; color: #111; font-family: "Segoe UI", "Noto Sans CJK SC", sans-serif }
@@ -272,8 +274,6 @@ body { margin: 0 }
 
 .top-actions { display: flex; align-items: center; justify-content: end; gap: 2px; min-width: max-content }
 .top-actions .fui-Button { min-width: 28px; padding-inline: 6px; column-gap: 4px }
-.language-control { display: flex; align-items: center; gap: 2px; color: var(--muted) }
-.language-control > svg { flex: none }
 .top-actions a { white-space: nowrap }
 .sheet-strip { display: flex; flex: none; align-items: center; gap: 4px; border-top: 1px solid var(--line); background: var(--subtle) }
 .sheet-strip .sheet-tabs { min-width: 0; overflow-x: auto; padding-inline: 4px }
